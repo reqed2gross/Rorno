@@ -8,7 +8,7 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(RORNO_ASSETS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+set(RORNO_ASSETS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets" "UiverseMediaPlayerWin32.cpp")
 
 add_executable(Rorno WIN32
     include/RornoTypes.hpp
@@ -16,10 +16,10 @@ add_executable(Rorno WIN32
     src/RornoCore.cpp
     src/media/MediaPlayer.cpp
     src/WinMain.cpp
-)
+ "UiverseMediaPlayerWin32.cpp")
 
 if(WIN32 AND EXISTS "${RORNO_ASSETS_DIR}/rorno.rc")
-    target_sources(Rorno PRIVATE "${RORNO_ASSETS_DIR}/rorno.rc")
+    target_sources(Rorno PRIVATE "${RORNO_ASSETS_DIR}/rorno.rc" "UiverseMediaPlayerWin32.cpp")
 endif()
 
 target_include_directories(Rorno PRIVATE

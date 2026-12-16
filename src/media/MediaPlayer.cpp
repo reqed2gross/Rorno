@@ -31,466 +31,482 @@ namespace rorno::native {
 
     namespace {
 
-        constexpr UINT kAudioSampleRate = 48000;
-        constexpr UINT kAudioChannels = 2;
-        constexpr UINT kAudioBitsPerSample = 16;
-        constexpr UINT kAudioBlockAlign = kAudioChannels * (kAudioBitsPerSample / 8);
-        constexpr size_t kAudioRingBytes = kAudioSampleRate * kAudioBlockAlign * 2; // ~2 секунды
+        constexpr UINT kSampleRate = 48000;
+        constexpr UINT kChannels = 2;
+        constexpr UINT kBitsPerSample = 16;
+        constexpr UINT kBlockAlign = kChannels * (kBitsPerSample / 8);
+        constexpr size_t kRingCapacityBytes = kSampleRate * kBlockAlign * 2; // ~2 сек аудио
 
-        long long NowMs() {
+        long long SteadyMs() {
             using namespace std::chrono;
             return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
         }
 
-        std::wstring HrToText(HRESULT hr) {
+        std::wstring FormatHr(HRESULT hr) {
             wchar_t buf[32]{};
-            swprintf(buf, 32, L"0x%08X", static_cast<unsigned int>(hr));
+            swprintf_s(buf, L"0x%08X", static_cast<unsigned int>(hr));
             return buf;
         }
 
-        struct AudioRing {
+        struct PcmRingBuffer {
             std::mutex mtx;
             std::condition_variable cv;
-            std::vector<BYTE> data;
-            size_t readPos = 0;
-            size_t writePos = 0;
-            size_t size = 0;
+            std::vector<BYTE> storage;
+            size_t readIdx = 0;
+            size_t writeIdx = 0;
+            size_t usedBytes = 0;
 
-            AudioRing() : data(kAudioRingBytes, 0) {}
+            PcmRingBuffer() : storage(kRingCapacityBytes, 0) {}
 
-            void Clear() {
+            void Reset() {
                 std::lock_guard<std::mutex> lock(mtx);
-                readPos = writePos = size = 0;
+                readIdx = 0;
+                writeIdx = 0;
+                usedBytes = 0;
             }
 
-            void Push(const BYTE* src, size_t bytes) {
-                if (!src || bytes == 0) return;
+            void Write(const BYTE* src, size_t bytes) {
+                if (!src || bytes == 0 || storage.empty()) return;
                 std::lock_guard<std::mutex> lock(mtx);
-                // Если буфер переполнен — отбрасываем самые старые данные, чтобы не отставать от видео.
-                if (bytes >= data.size()) {
-                    src += (bytes - data.size());
-                    bytes = data.size();
-                    readPos = writePos = size = 0;
+
+                if (bytes >= storage.size()) {
+                    src += (bytes - storage.size());
+                    bytes = storage.size();
+                    readIdx = 0;
+                    writeIdx = 0;
+                    usedBytes = 0;
                 }
-                if (size + bytes > data.size()) {
-                    const size_t drop = size + bytes - data.size();
-                    readPos = (readPos + drop) % data.size();
-                    size -= drop;
+
+                if (usedBytes + bytes > storage.size()) {
+                    const size_t overflow = (usedBytes + bytes) - storage.size();
+                    readIdx = (readIdx + overflow) % storage.size();
+                    usedBytes -= overflow;
                 }
-                size_t remaining = bytes;
-                while (remaining > 0) {
-                    const size_t chunk = (std::min)(remaining, data.size() - writePos);
-                    memcpy(data.data() + writePos, src, chunk);
-                    writePos = (writePos + chunk) % data.size();
-                    src += chunk;
-                    remaining -= chunk;
+
+                size_t left = bytes;
+                while (left > 0) {
+                    const size_t part = (std::min)(left, storage.size() - writeIdx);
+                    std::memcpy(storage.data() + writeIdx, src, part);
+                    writeIdx = (writeIdx + part) % storage.size();
+                    src += part;
+                    left -= part;
                 }
-                size += bytes;
+
+                usedBytes += bytes;
                 cv.notify_all();
             }
 
-            size_t Pop(BYTE* dst, size_t bytes) {
+            size_t Read(BYTE* dst, size_t bytes) {
+                if (!dst || bytes == 0 || storage.empty()) return 0;
                 std::lock_guard<std::mutex> lock(mtx);
-                const size_t take = (std::min)(bytes, size);
-                size_t remaining = take;
-                while (remaining > 0) {
-                    const size_t chunk = (std::min)(remaining, data.size() - readPos);
-                    memcpy(dst, data.data() + readPos, chunk);
-                    readPos = (readPos + chunk) % data.size();
-                    dst += chunk;
-                    remaining -= chunk;
+
+                const size_t toRead = (std::min)(bytes, usedBytes);
+                size_t left = toRead;
+                while (left > 0) {
+                    const size_t part = (std::min)(left, storage.size() - readIdx);
+                    std::memcpy(dst, storage.data() + readIdx, part);
+                    readIdx = (readIdx + part) % storage.size();
+                    dst += part;
+                    left -= part;
                 }
-                size -= take;
-                return take;
+
+                usedBytes -= toRead;
+                return toRead;
             }
         };
 
     } // namespace
 
     struct MediaPlayer::Impl {
-        std::wstring path;
-        std::wstring error;
+        std::wstring mediaPath;
+        std::wstring lastError;
 
-        std::atomic<bool> stopFlag{ false };
-        std::atomic<bool> playing{ false };
-        std::atomic<bool> loop{ false };
-        std::atomic<bool> muted{ false };
-        std::atomic<float> volume{ 1.0f };
-        std::atomic<bool> ended{ false };
-        std::atomic<bool> hasVideo{ false };
-        std::atomic<bool> hasAudio{ false };
-        std::atomic<double> durationMs{ 0.0 };
-        std::atomic<double> positionMs{ 0.0 };
-        std::atomic<long long> seekRequestMs{ -1 };
+        std::atomic<bool> stopRequested{ false };
+        std::atomic<bool> isPlaying{ false };
+        std::atomic<bool> isLooping{ false };
+        std::atomic<bool> isMuted{ false };
+        std::atomic<float> volumeLevel{ 1.0f };
+        std::atomic<bool> reachedEnd{ false };
+        std::atomic<bool> hasVideoStream{ false };
+        std::atomic<bool> hasAudioStream{ false };
+        std::atomic<double> totalDurationMs{ 0.0 };
+        std::atomic<double> currentPosMs{ 0.0 };
+        std::atomic<long long> pendingSeekMs{ -1 };
 
-        std::mutex clockMtx;
-        double basePositionMs = 0.0;
-        long long playStartTick = 0;
+        std::mutex timeMutex;
+        double anchorPosMs = 0.0;
+        long long anchorTickMs = 0;
 
-        std::mutex frameMtx;
-        std::vector<BYTE> frameBgra;
-        UINT frameW = 0;
-        UINT frameH = 0;
-        unsigned long long frameSerial = 0;
-        unsigned long long frameTakenSerial = 0;
+        std::mutex videoMutex;
+        std::vector<BYTE> latestBgra;
+        UINT frameWidth = 0;
+        UINT frameHeight = 0;
+        unsigned long long producedFrameId = 0;
+        unsigned long long consumedFrameId = 0;
 
-        std::mutex initMtx;
-        std::condition_variable initCv;
-        bool initDone = false;
-        bool initOk = false;
+        std::mutex openMutex;
+        std::condition_variable openCv;
+        bool openCompleted = false;
+        bool openSucceeded = false;
 
-        AudioRing ring;
-        std::thread decodeThread;
-        std::thread audioThread;
+        PcmRingBuffer pcmQueue;
+        std::thread decoderThread;
+        std::thread rendererThread;
 
-        double CurrentPositionMs() const {
-            if (!playing.load()) return basePositionMs;
-            const long long now = NowMs();
-            const double pos = basePositionMs + static_cast<double>(now - playStartTick);
-            const double dur = durationMs.load();
+        double ComputeClockMs() const {
+            if (!isPlaying.load()) return anchorPosMs;
+            const long long now = SteadyMs();
+            const double elapsed = static_cast<double>((std::max)(0LL, now - anchorTickMs));
+            const double pos = anchorPosMs + elapsed;
+            const double dur = totalDurationMs.load();
             if (dur > 0.0 && pos > dur) return dur;
             return pos;
         }
 
-        void SetPositionBase(double ms) {
-            std::lock_guard<std::mutex> lock(clockMtx);
-            basePositionMs = (std::max)(0.0, ms);
-            playStartTick = NowMs();
-            positionMs.store(basePositionMs);
+        void SetClockMs(double ms) {
+            std::lock_guard<std::mutex> lock(timeMutex);
+            anchorPosMs = (std::max)(0.0, ms);
+            anchorTickMs = SteadyMs();
+            currentPosMs.store(anchorPosMs);
         }
 
-        void DecodeLoop();
-        void AudioLoop();
-        void ShutdownThreads();
+        void StopWorkers() {
+            stopRequested.store(true);
+            pcmQueue.cv.notify_all();
+            if (decoderThread.joinable()) decoderThread.join();
+            if (rendererThread.joinable()) rendererThread.join();
+        }
+
+        void AudioWorker();
+        void VideoAndDemuxWorker();
     };
 
-    void MediaPlayer::Impl::ShutdownThreads() {
-        stopFlag.store(true);
-        ring.cv.notify_all();
-        if (decodeThread.joinable()) decodeThread.join();
-        if (audioThread.joinable()) audioThread.join();
-    }
-
-    void MediaPlayer::Impl::AudioLoop() {
-        const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        const bool comInit = SUCCEEDED(comHr);
+    void MediaPlayer::Impl::AudioWorker() {
+        const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const bool coInitialized = SUCCEEDED(coHr);
 
         IMMDeviceEnumerator* enumerator = nullptr;
-        IMMDevice* device = nullptr;
-        IAudioClient* audioClient = nullptr;
-        IAudioRenderClient* renderClient = nullptr;
-        WAVEFORMATEX* mixFormat = nullptr;
-        UINT bufferFrames = 0;
+        IMMDevice* endpoint = nullptr;
+        IAudioClient* client = nullptr;
+        IAudioRenderClient* render = nullptr;
+        UINT32 bufferFrameCount = 0;
 
-        auto cleanup = [&]() {
-            if (renderClient) { renderClient->Release(); renderClient = nullptr; }
-            if (audioClient) { audioClient->Stop(); audioClient->Release(); audioClient = nullptr; }
-            if (mixFormat) { CoTaskMemFree(mixFormat); mixFormat = nullptr; }
-            if (device) { device->Release(); device = nullptr; }
+        auto releaseAll = [&]() {
+            if (render) { render->Release(); render = nullptr; }
+            if (client) { client->Stop(); client->Release(); client = nullptr; }
+            if (endpoint) { endpoint->Release(); endpoint = nullptr; }
             if (enumerator) { enumerator->Release(); enumerator = nullptr; }
-            if (comInit) CoUninitialize();
+            if (coInitialized) CoUninitialize();
             };
 
         if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
             __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&enumerator))) || !enumerator) {
-            cleanup();
+            releaseAll();
             return;
         }
-        if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device)) || !device) {
-            cleanup();
+        if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &endpoint)) || !endpoint) {
+            releaseAll();
             return;
         }
-        if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-            reinterpret_cast<void**>(&audioClient))) || !audioClient) {
-            cleanup();
-            return;
-        }
-
-        WAVEFORMATEX fmt{};
-        fmt.wFormatTag = WAVE_FORMAT_PCM;
-        fmt.nChannels = static_cast<WORD>(kAudioChannels);
-        fmt.nSamplesPerSec = kAudioSampleRate;
-        fmt.wBitsPerSample = static_cast<WORD>(kAudioBitsPerSample);
-        fmt.nBlockAlign = static_cast<WORD>(kAudioBlockAlign);
-        fmt.nAvgBytesPerSec = kAudioSampleRate * kAudioBlockAlign;
-        fmt.cbSize = 0;
-
-        if (FAILED(audioClient->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10000000, 0, &fmt, nullptr))) {
-            cleanup();
-            return;
-        }
-        if (FAILED(audioClient->GetBufferSize(&bufferFrames))) {
-            cleanup();
-            return;
-        }
-        if (FAILED(audioClient->GetService(__uuidof(IAudioRenderClient),
-            reinterpret_cast<void**>(&renderClient))) || !renderClient) {
-            cleanup();
-            return;
-        }
-        if (FAILED(audioClient->Start())) {
-            cleanup();
+        if (FAILED(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+            reinterpret_cast<void**>(&client))) || !client) {
+            releaseAll();
             return;
         }
 
-        std::vector<BYTE> temp;
-        while (!stopFlag.load()) {
-            if (!playing.load()) {
+        WAVEFORMATEX pcmFormat{};
+        pcmFormat.wFormatTag = WAVE_FORMAT_PCM;
+        pcmFormat.nChannels = static_cast<WORD>(kChannels);
+        pcmFormat.nSamplesPerSec = kSampleRate;
+        pcmFormat.wBitsPerSample = static_cast<WORD>(kBitsPerSample);
+        pcmFormat.nBlockAlign = static_cast<WORD>(kBlockAlign);
+        pcmFormat.nAvgBytesPerSec = kSampleRate * kBlockAlign;
+        pcmFormat.cbSize = 0;
+
+        if (FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10000000, 0, &pcmFormat, nullptr))) {
+            releaseAll();
+            return;
+        }
+        if (FAILED(client->GetBufferSize(&bufferFrameCount))) {
+            releaseAll();
+            return;
+        }
+        if (FAILED(client->GetService(__uuidof(IAudioRenderClient),
+            reinterpret_cast<void**>(&render))) || !render) {
+            releaseAll();
+            return;
+        }
+        if (FAILED(client->Start())) {
+            releaseAll();
+            return;
+        }
+
+        std::vector<BYTE> workBuf;
+        while (!stopRequested.load()) {
+            if (!isPlaying.load()) {
                 Sleep(10);
                 continue;
             }
-            UINT padding = 0;
-            if (FAILED(audioClient->GetCurrentPadding(&padding))) break;
-            const UINT avail = (bufferFrames > padding) ? (bufferFrames - padding) : 0;
-            if (avail == 0) {
+
+            UINT32 paddingFrames = 0;
+            if (FAILED(client->GetCurrentPadding(&paddingFrames))) break;
+
+            const UINT32 freeFrames = (bufferFrameCount > paddingFrames) ? (bufferFrameCount - paddingFrames) : 0;
+            if (freeFrames == 0) {
                 Sleep(5);
                 continue;
             }
-            BYTE* buffer = nullptr;
-            if (FAILED(renderClient->GetBuffer(avail, &buffer)) || !buffer) {
+
+            BYTE* outData = nullptr;
+            if (FAILED(render->GetBuffer(freeFrames, &outData)) || !outData) {
                 Sleep(5);
                 continue;
             }
-            const size_t bytes = static_cast<size_t>(avail) * kAudioBlockAlign;
-            temp.assign(bytes, 0);
-            const size_t got = ring.Pop(temp.data(), bytes);
-            if (got < bytes) {
-                memset(temp.data() + got, 0, bytes - got);
+
+            const size_t needBytes = static_cast<size_t>(freeFrames) * kBlockAlign;
+            workBuf.assign(needBytes, 0);
+            const size_t gotBytes = pcmQueue.Read(workBuf.data(), needBytes);
+            if (gotBytes < needBytes) {
+                std::memset(workBuf.data() + gotBytes, 0, needBytes - gotBytes);
             }
-            const float vol = muted.load() ? 0.0f : std::clamp(volume.load(), 0.0f, 1.0f);
-            if (vol < 0.999f) {
-                auto* samples = reinterpret_cast<short*>(temp.data());
-                const size_t count = bytes / sizeof(short);
-                for (size_t i = 0; i < count; ++i) {
-                    samples[i] = static_cast<short>(static_cast<float>(samples[i]) * vol);
+
+            const float gain = isMuted.load() ? 0.0f : std::clamp(volumeLevel.load(), 0.0f, 1.0f);
+            if (gain < 0.999f) {
+                auto* pcm16 = reinterpret_cast<short*>(workBuf.data());
+                const size_t sampleCount = needBytes / sizeof(short);
+                for (size_t i = 0; i < sampleCount; ++i) {
+                    pcm16[i] = static_cast<short>(static_cast<float>(pcm16[i]) * gain);
                 }
             }
-            memcpy(buffer, temp.data(), bytes);
-            renderClient->ReleaseBuffer(avail, 0);
+
+            std::memcpy(outData, workBuf.data(), needBytes);
+            render->ReleaseBuffer(freeFrames, 0);
         }
 
-        cleanup();
+        releaseAll();
     }
 
-    void MediaPlayer::Impl::DecodeLoop() {
-        const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        const bool comInit = SUCCEEDED(comHr);
+    void MediaPlayer::Impl::VideoAndDemuxWorker() {
+        const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const bool coInitialized = SUCCEEDED(coHr);
 
-        IMFSourceReader* reader = nullptr;
-        IMFMediaType* videoType = nullptr;
-        IMFMediaType* audioType = nullptr;
+        IMFSourceReader* sourceReader = nullptr;
+        IMFMediaType* outVideoType = nullptr;
+        IMFMediaType* outAudioType = nullptr;
 
-        auto failInit = [&](const std::wstring& msg) {
-            error = msg;
-            if (videoType) { videoType->Release(); videoType = nullptr; }
-            if (audioType) { audioType->Release(); audioType = nullptr; }
-            if (reader) { reader->Release(); reader = nullptr; }
-            if (comInit) CoUninitialize();
+        auto finishWithError = [&](const std::wstring& msg) {
+            lastError = msg;
+            if (outVideoType) { outVideoType->Release(); outVideoType = nullptr; }
+            if (outAudioType) { outAudioType->Release(); outAudioType = nullptr; }
+            if (sourceReader) { sourceReader->Release(); sourceReader = nullptr; }
+            if (coInitialized) CoUninitialize();
             {
-                std::lock_guard<std::mutex> lock(initMtx);
-                initDone = true;
-                initOk = false;
+                std::lock_guard<std::mutex> lock(openMutex);
+                openCompleted = true;
+                openSucceeded = false;
             }
-            initCv.notify_all();
+            openCv.notify_all();
             };
 
-        HRESULT hr = MFCreateSourceReaderFromURL(path.c_str(), nullptr, &reader);
-        if (FAILED(hr) || !reader) {
-            failInit(L"Media Foundation не смог открыть файл (" + HrToText(hr) + L")");
+        HRESULT hr = MFCreateSourceReaderFromURL(mediaPath.c_str(), nullptr, &sourceReader);
+        if (FAILED(hr) || !sourceReader) {
+            finishWithError(L"Media Foundation не смог открыть файл (" + FormatHr(hr) + L")");
             return;
         }
 
-        // Отключаем неиспользуемые потоки.
-        reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+        sourceReader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
 
-        // Длительность.
-        PROPVARIANT varDuration{};
-        PropVariantInit(&varDuration);
-        if (SUCCEEDED(reader->GetPresentationAttribute(static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &varDuration))) {
-            if (varDuration.vt == VT_UI8) {
-                durationMs.store(static_cast<double>(varDuration.uhVal.QuadPart) / 10000.0);
+        PROPVARIANT durationProp{};
+        PropVariantInit(&durationProp);
+        if (SUCCEEDED(sourceReader->GetPresentationAttribute(
+            static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &durationProp))) {
+            if (durationProp.vt == VT_UI8) {
+                totalDurationMs.store(static_cast<double>(durationProp.uhVal.QuadPart) / 10000.0);
             }
-            else if (varDuration.vt == VT_I8) {
-                durationMs.store(static_cast<double>(varDuration.hVal.QuadPart) / 10000.0);
+            else if (durationProp.vt == VT_I8) {
+                totalDurationMs.store(static_cast<double>(durationProp.hVal.QuadPart) / 10000.0);
             }
         }
-        PropVariantClear(&varDuration);
+        PropVariantClear(&durationProp);
 
-        // Видеопоток.
         IMFMediaType* nativeVideo = nullptr;
-        if (SUCCEEDED(reader->GetNativeMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, &nativeVideo)) && nativeVideo) {
-            UINT32 vw = 0, vh = 0;
-            if (SUCCEEDED(MFGetAttributeSize(nativeVideo, MF_MT_FRAME_SIZE, &vw, &vh)) && vw > 0 && vh > 0) {
-                if (SUCCEEDED(MFCreateMediaType(&videoType)) && videoType) {
-                    videoType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-                    videoType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
-                    MFSetAttributeSize(videoType, MF_MT_FRAME_SIZE, vw, vh);
-                    if (SUCCEEDED(reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, videoType))) {
-                        reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE);
-                        hasVideo.store(true);
+        if (SUCCEEDED(sourceReader->GetNativeMediaType(
+            static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, &nativeVideo)) && nativeVideo) {
+            UINT32 w = 0, h = 0;
+            if (SUCCEEDED(MFGetAttributeSize(nativeVideo, MF_MT_FRAME_SIZE, &w, &h)) && w > 0 && h > 0) {
+                if (SUCCEEDED(MFCreateMediaType(&outVideoType)) && outVideoType) {
+                    outVideoType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+                    outVideoType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+                    MFSetAttributeSize(outVideoType, MF_MT_FRAME_SIZE, w, h);
+                    if (SUCCEEDED(sourceReader->SetCurrentMediaType(
+                        static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, outVideoType))) {
+                        sourceReader->SetStreamSelection(
+                            static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE);
+                        hasVideoStream.store(true);
                     }
                 }
             }
             nativeVideo->Release();
         }
 
-        // Аудиопоток.
         IMFMediaType* nativeAudio = nullptr;
-        if (SUCCEEDED(reader->GetNativeMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), 0, &nativeAudio)) && nativeAudio) {
-            if (SUCCEEDED(MFCreateMediaType(&audioType)) && audioType) {
-                audioType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-                audioType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
-                audioType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, kAudioChannels);
-                audioType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, kAudioSampleRate);
-                audioType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, kAudioBitsPerSample);
-                audioType->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, kAudioBlockAlign);
-                audioType->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, kAudioSampleRate * kAudioBlockAlign);
-                if (SUCCEEDED(reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), nullptr, audioType))) {
-                    reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), TRUE);
-                    hasAudio.store(true);
+        if (SUCCEEDED(sourceReader->GetNativeMediaType(
+            static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), 0, &nativeAudio)) && nativeAudio) {
+            if (SUCCEEDED(MFCreateMediaType(&outAudioType)) && outAudioType) {
+                outAudioType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+                outAudioType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+                outAudioType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, kChannels);
+                outAudioType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, kSampleRate);
+                outAudioType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, kBitsPerSample);
+                outAudioType->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, kBlockAlign);
+                outAudioType->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, kSampleRate * kBlockAlign);
+                if (SUCCEEDED(sourceReader->SetCurrentMediaType(
+                    static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), nullptr, outAudioType))) {
+                    sourceReader->SetStreamSelection(
+                        static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), TRUE);
+                    hasAudioStream.store(true);
                 }
             }
             nativeAudio->Release();
         }
 
-        if (!hasVideo.load() && !hasAudio.load()) {
-            failInit(L"В файле не найдено поддерживаемых видео- или аудиодорожек");
+        if (!hasVideoStream.load() && !hasAudioStream.load()) {
+            finishWithError(L"В файле не найдено поддерживаемых видео- или аудиодорожек");
             return;
         }
 
         {
-            std::lock_guard<std::mutex> lock(initMtx);
-            initDone = true;
-            initOk = true;
+            std::lock_guard<std::mutex> lock(openMutex);
+            openCompleted = true;
+            openSucceeded = true;
         }
-        initCv.notify_all();
+        openCv.notify_all();
 
-        if (hasAudio.load()) {
-            audioThread = std::thread([this]() { AudioLoop(); });
+        if (hasAudioStream.load()) {
+            rendererThread = std::thread([this]() { AudioWorker(); });
         }
 
-        std::vector<BYTE> rowScratch;
-        while (!stopFlag.load()) {
-            // Обработка перемотки.
-            const long long seekTo = seekRequestMs.exchange(-1);
-            if (seekTo >= 0) {
-                PROPVARIANT varSeek{};
-                varSeek.vt = VT_I8;
-                varSeek.hVal.QuadPart = static_cast<LONGLONG>(seekTo) * 10000LL;
-                reader->SetCurrentPosition(GUID_NULL, varSeek);
-                ring.Clear();
-                SetPositionBase(static_cast<double>(seekTo));
-                ended.store(false);
+        while (!stopRequested.load()) {
+            const long long seekTarget = pendingSeekMs.exchange(-1);
+            if (seekTarget >= 0) {
+                PROPVARIANT seekProp{};
+                seekProp.vt = VT_I8;
+                seekProp.hVal.QuadPart = static_cast<LONGLONG>(seekTarget) * 10000LL;
+                sourceReader->SetCurrentPosition(GUID_NULL, seekProp);
+                pcmQueue.Reset();
+                SetClockMs(static_cast<double>(seekTarget));
+                reachedEnd.store(false);
             }
 
-            if (!playing.load()) {
+            if (!isPlaying.load()) {
                 Sleep(5);
                 continue;
             }
 
-            const double pos = CurrentPositionMs();
-            positionMs.store(pos);
+            const double clockMs = ComputeClockMs();
+            currentPosMs.store(clockMs);
 
-            DWORD streamIndex = 0;
-            DWORD flags = 0;
-            LONGLONG timestamp = 0;
+            DWORD streamIdx = 0;
+            DWORD streamFlags = 0;
+            LONGLONG pts100Ns = 0;
             IMFSample* sample = nullptr;
-            hr = reader->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_ANY_STREAM), 0, &streamIndex, &flags, &timestamp, &sample);
+            hr = sourceReader->ReadSample(
+                static_cast<DWORD>(MF_SOURCE_READER_ANY_STREAM), 0, &streamIdx, &streamFlags, &pts100Ns, &sample);
 
             if (FAILED(hr)) {
-                error = L"Ошибка чтения медиапотока (" + HrToText(hr) + L")";
+                lastError = L"Ошибка чтения медиапотока (" + FormatHr(hr) + L")";
                 break;
             }
 
-            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+            if (streamFlags & MF_SOURCE_READERF_ENDOFSTREAM) {
                 if (sample) sample->Release();
-                if (loop.load()) {
-                    PROPVARIANT varSeek{};
-                    varSeek.vt = VT_I8;
-                    varSeek.hVal.QuadPart = 0;
-                    reader->SetCurrentPosition(GUID_NULL, varSeek);
-                    ring.Clear();
-                    SetPositionBase(0.0);
+                if (isLooping.load()) {
+                    PROPVARIANT rewindProp{};
+                    rewindProp.vt = VT_I8;
+                    rewindProp.hVal.QuadPart = 0;
+                    sourceReader->SetCurrentPosition(GUID_NULL, rewindProp);
+                    pcmQueue.Reset();
+                    SetClockMs(0.0);
                     continue;
                 }
-                ended.store(true);
-                playing.store(false);
-                positionMs.store(durationMs.load());
+                reachedEnd.store(true);
+                isPlaying.store(false);
+                currentPosMs.store(totalDurationMs.load());
                 break;
             }
 
             if (!sample) continue;
 
-            const double sampleMs = static_cast<double>(timestamp) / 10000.0;
+            const double sampleMs = static_cast<double>(pts100Ns) / 10000.0;
 
-            // Синхронизация видео с часами воспроизведения.
-            if (streamIndex == static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM)) {
-                if (sampleMs > pos + 30.0) {
+            if (streamIdx == static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM)) {
+                if (sampleMs > clockMs + 30.0) {
                     sample->Release();
                     Sleep(4);
                     continue;
                 }
-                if (sampleMs < pos - 400.0) {
+                if (sampleMs < clockMs - 400.0) {
                     sample->Release();
                     continue;
                 }
             }
 
-            IMFMediaBuffer* buffer = nullptr;
-            if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buffer)) && buffer) {
-                BYTE* data = nullptr;
-                DWORD length = 0;
-                if (SUCCEEDED(buffer->Lock(&data, nullptr, &length)) && data) {
-                    if (streamIndex == static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM) && hasVideo.load()) {
-                        IMFMediaType* curType = nullptr;
-                        UINT32 vw = 0, vh = 0;
+            IMFMediaBuffer* mediaBuf = nullptr;
+            if (SUCCEEDED(sample->ConvertToContiguousBuffer(&mediaBuf)) && mediaBuf) {
+                BYTE* rawPtr = nullptr;
+                DWORD rawLen = 0;
+                if (SUCCEEDED(mediaBuf->Lock(&rawPtr, nullptr, &rawLen)) && rawPtr) {
+                    if (streamIdx == static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM) && hasVideoStream.load()) {
+                        IMFMediaType* activeType = nullptr;
+                        UINT32 w = 0, h = 0;
                         LONG stride = 0;
-                        if (SUCCEEDED(reader->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &curType)) && curType) {
-                            MFGetAttributeSize(curType, MF_MT_FRAME_SIZE, &vw, &vh);
-                            if (FAILED(curType->GetUINT32(MF_MT_DEFAULT_STRIDE, reinterpret_cast<UINT32*>(&stride)))) {
-                                stride = static_cast<LONG>(vw * 4);
+                        if (SUCCEEDED(sourceReader->GetCurrentMediaType(
+                            static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &activeType)) && activeType) {
+                            MFGetAttributeSize(activeType, MF_MT_FRAME_SIZE, &w, &h);
+                            if (FAILED(activeType->GetUINT32(MF_MT_DEFAULT_STRIDE, reinterpret_cast<UINT32*>(&stride)))) {
+                                stride = static_cast<LONG>(w * 4);
                             }
-                            curType->Release();
+                            activeType->Release();
                         }
-                        if (vw > 0 && vh > 0) {
-                            const size_t rowBytes = static_cast<size_t>(vw) * 4;
+
+                        if (w > 0 && h > 0) {
+                            const size_t rowBytes = static_cast<size_t>(w) * 4;
                             const size_t absStride = static_cast<size_t>(stride < 0 ? -stride : stride);
-                            if (absStride >= rowBytes && length >= absStride * vh) {
-                                std::vector<BYTE> bgra(rowBytes * vh);
-                                for (UINT32 y = 0; y < vh; ++y) {
-                                    const UINT32 srcRow = (stride < 0) ? (vh - 1 - y) : y;
-                                    const BYTE* src = data + static_cast<size_t>(srcRow) * absStride;
-                                    BYTE* dst = bgra.data() + static_cast<size_t>(y) * rowBytes;
-                                    memcpy(dst, src, rowBytes);
-                                    // RGB32 от MF — это BGRX; выставляем непрозрачную альфу.
-                                    for (UINT32 x = 0; x < vw; ++x) {
-                                        dst[x * 4 + 3] = 0xFF;
+                            if (absStride >= rowBytes && rawLen >= absStride * h) {
+                                std::vector<BYTE> bgraOut(rowBytes * h);
+                                for (UINT32 y = 0; y < h; ++y) {
+                                    const UINT32 srcY = (stride < 0) ? (h - 1 - y) : y;
+                                    const BYTE* srcRow = rawPtr + static_cast<size_t>(srcY) * absStride;
+                                    BYTE* dstRow = bgraOut.data() + static_cast<size_t>(y) * rowBytes;
+                                    std::memcpy(dstRow, srcRow, rowBytes);
+                                    for (UINT32 x = 0; x < w; ++x) {
+                                        dstRow[x * 4 + 3] = 0xFF;
                                     }
                                 }
                                 {
-                                    std::lock_guard<std::mutex> lock(frameMtx);
-                                    frameBgra.swap(bgra);
-                                    frameW = vw;
-                                    frameH = vh;
-                                    ++frameSerial;
+                                    std::lock_guard<std::mutex> lock(videoMutex);
+                                    latestBgra.swap(bgraOut);
+                                    frameWidth = w;
+                                    frameHeight = h;
+                                    ++producedFrameId;
                                 }
                             }
                         }
                     }
-                    else if (streamIndex == static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM) && hasAudio.load()) {
-                        ring.Push(data, length);
+                    else if (streamIdx == static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM) && hasAudioStream.load()) {
+                        pcmQueue.Write(rawPtr, rawLen);
                     }
-                    buffer->Unlock();
+                    mediaBuf->Unlock();
                 }
-                buffer->Release();
+                mediaBuf->Release();
             }
             sample->Release();
         }
 
-        if (videoType) videoType->Release();
-        if (audioType) audioType->Release();
-        if (reader) reader->Release();
-        if (comInit) CoUninitialize();
+        if (outVideoType) outVideoType->Release();
+        if (outAudioType) outAudioType->Release();
+        if (sourceReader) sourceReader->Release();
+        if (coInitialized) CoUninitialize();
     }
 
     MediaPlayer::MediaPlayer() : m_impl(new Impl()) {}
@@ -514,151 +530,160 @@ namespace rorno::native {
 
         const HRESULT mfHr = MFStartup(MF_VERSION, MFSTARTUP_LITE);
         if (FAILED(mfHr)) {
-            outError = L"Не удалось инициализировать Media Foundation (" + HrToText(mfHr) + L")";
+            outError = L"Не удалось инициализировать Media Foundation (" + FormatHr(mfHr) + L")";
             return false;
         }
 
-        m_impl->path = localPath;
-        m_impl->error.clear();
-        m_impl->stopFlag.store(false);
-        m_impl->playing.store(false);
-        m_impl->ended.store(false);
-        m_impl->hasVideo.store(false);
-        m_impl->hasAudio.store(false);
-        m_impl->durationMs.store(0.0);
-        m_impl->positionMs.store(0.0);
-        m_impl->seekRequestMs.store(-1);
-        m_impl->basePositionMs = 0.0;
-        m_impl->playStartTick = NowMs();
-        m_impl->frameBgra.clear();
-        m_impl->frameW = 0;
-        m_impl->frameH = 0;
-        m_impl->frameSerial = 0;
-        m_impl->frameTakenSerial = 0;
-        m_impl->ring.Clear();
+        m_impl->mediaPath = localPath;
+        m_impl->lastError.clear();
+        m_impl->stopRequested.store(false);
+        m_impl->isPlaying.store(false);
+        m_impl->reachedEnd.store(false);
+        m_impl->hasVideoStream.store(false);
+        m_impl->hasAudioStream.store(false);
+        m_impl->totalDurationMs.store(0.0);
+        m_impl->currentPosMs.store(0.0);
+        m_impl->pendingSeekMs.store(-1);
+        m_impl->anchorPosMs = 0.0;
+        m_impl->anchorTickMs = SteadyMs();
+
         {
-            std::lock_guard<std::mutex> lock(m_impl->initMtx);
-            m_impl->initDone = false;
-            m_impl->initOk = false;
+            std::lock_guard<std::mutex> lock(m_impl->videoMutex);
+            m_impl->latestBgra.clear();
+            m_impl->frameWidth = 0;
+            m_impl->frameHeight = 0;
+            m_impl->producedFrameId = 0;
+            m_impl->consumedFrameId = 0;
         }
 
-        m_impl->decodeThread = std::thread([this]() { m_impl->DecodeLoop(); });
+        m_impl->pcmQueue.Reset();
 
         {
-            std::unique_lock<std::mutex> lock(m_impl->initMtx);
-            m_impl->initCv.wait_for(lock, std::chrono::seconds(15), [this]() { return m_impl->initDone; });
-            if (!m_impl->initDone) {
-                m_impl->stopFlag.store(true);
+            std::lock_guard<std::mutex> lock(m_impl->openMutex);
+            m_impl->openCompleted = false;
+            m_impl->openSucceeded = false;
+        }
+
+        m_impl->decoderThread = std::thread([this]() { m_impl->VideoAndDemuxWorker(); });
+
+        {
+            std::unique_lock<std::mutex> lock(m_impl->openMutex);
+            m_impl->openCv.wait_for(lock, std::chrono::seconds(15), [this]() { return m_impl->openCompleted; });
+            if (!m_impl->openCompleted) {
+                m_impl->stopRequested.store(true);
                 lock.unlock();
-                if (m_impl->decodeThread.joinable()) m_impl->decodeThread.join();
+                if (m_impl->decoderThread.joinable()) m_impl->decoderThread.join();
                 MFShutdown();
                 outError = L"Таймаут открытия медиафайла";
                 return false;
             }
-            if (!m_impl->initOk) {
+            if (!m_impl->openSucceeded) {
                 lock.unlock();
-                if (m_impl->decodeThread.joinable()) m_impl->decodeThread.join();
+                if (m_impl->decoderThread.joinable()) m_impl->decoderThread.join();
                 MFShutdown();
-                outError = m_impl->error.empty() ? L"Не удалось открыть медиафайл" : m_impl->error;
+                outError = m_impl->lastError.empty() ? L"Не удалось открыть медиафайл" : m_impl->lastError;
                 return false;
             }
         }
 
-        m_impl->playing.store(true);
-        m_impl->playStartTick = NowMs();
+        m_impl->isPlaying.store(true);
+        m_impl->anchorTickMs = SteadyMs();
         return true;
     }
 
     void MediaPlayer::Close() {
         if (!m_impl) return;
-        const bool wasOpen = m_impl->decodeThread.joinable() || m_impl->audioThread.joinable();
-        m_impl->playing.store(false);
-        m_impl->ShutdownThreads();
-        if (wasOpen) {
+        const bool hadThreads = m_impl->decoderThread.joinable() || m_impl->rendererThread.joinable();
+        m_impl->isPlaying.store(false);
+        m_impl->StopWorkers();
+        if (hadThreads) {
             MFShutdown();
         }
-        m_impl->frameBgra.clear();
-        m_impl->frameW = 0;
-        m_impl->frameH = 0;
-        m_impl->ring.Clear();
-        m_impl->hasVideo.store(false);
-        m_impl->hasAudio.store(false);
-        m_impl->durationMs.store(0.0);
-        m_impl->positionMs.store(0.0);
-        m_impl->ended.store(false);
+        {
+            std::lock_guard<std::mutex> lock(m_impl->videoMutex);
+            m_impl->latestBgra.clear();
+            m_impl->frameWidth = 0;
+            m_impl->frameHeight = 0;
+        }
+        m_impl->pcmQueue.Reset();
+        m_impl->hasVideoStream.store(false);
+        m_impl->hasAudioStream.store(false);
+        m_impl->totalDurationMs.store(0.0);
+        m_impl->currentPosMs.store(0.0);
+        m_impl->reachedEnd.store(false);
     }
 
     void MediaPlayer::Play() {
         if (!m_impl) return;
-        if (m_impl->ended.load()) {
-            m_impl->seekRequestMs.store(0);
-            m_impl->ended.store(false);
+        if (m_impl->reachedEnd.load()) {
+            m_impl->pendingSeekMs.store(0);
+            m_impl->reachedEnd.store(false);
         }
-        if (!m_impl->playing.load()) {
-            m_impl->playStartTick = NowMs();
-            m_impl->playing.store(true);
+        if (!m_impl->isPlaying.load()) {
+            m_impl->anchorTickMs = SteadyMs();
+            m_impl->isPlaying.store(true);
         }
     }
 
     void MediaPlayer::Pause() {
         if (!m_impl) return;
-        if (m_impl->playing.load()) {
-            m_impl->basePositionMs = m_impl->CurrentPositionMs();
-            m_impl->playing.store(false);
+        if (m_impl->isPlaying.load()) {
+            m_impl->anchorPosMs = m_impl->ComputeClockMs();
+            m_impl->isPlaying.store(false);
         }
     }
 
     void MediaPlayer::TogglePlay() {
         if (!m_impl) return;
-        if (m_impl->playing.load()) Pause();
+        if (m_impl->isPlaying.load()) Pause();
         else Play();
     }
 
     void MediaPlayer::Seek(double ms) {
         if (!m_impl) return;
-        const double dur = m_impl->durationMs.load();
+        const double dur = m_impl->totalDurationMs.load();
         double target = (std::max)(0.0, ms);
         if (dur > 0.0) target = (std::min)(target, dur);
-        m_impl->SetPositionBase(target);
-        m_impl->seekRequestMs.store(static_cast<long long>(target));
-        m_impl->ended.store(false);
+        m_impl->SetClockMs(target);
+        m_impl->pendingSeekMs.store(static_cast<long long>(target));
+        m_impl->reachedEnd.store(false);
     }
 
     void MediaPlayer::SetVolume(float volume01) {
         if (!m_impl) return;
-        m_impl->volume.store(std::clamp(volume01, 0.0f, 1.0f));
+        m_impl->volumeLevel.store(std::clamp(volume01, 0.0f, 1.0f));
     }
 
     void MediaPlayer::SetMuted(bool muted) {
         if (!m_impl) return;
-        m_impl->muted.store(muted);
+        m_impl->isMuted.store(muted);
     }
 
     void MediaPlayer::SetLoop(bool loop) {
         if (!m_impl) return;
-        m_impl->loop.store(loop);
+        m_impl->isLooping.store(loop);
     }
 
-    bool MediaPlayer::IsPlaying() const { return m_impl && m_impl->playing.load(); }
-    bool MediaPlayer::IsLoop() const { return m_impl && m_impl->loop.load(); }
-    bool MediaPlayer::IsMuted() const { return m_impl && m_impl->muted.load(); }
-    float MediaPlayer::Volume() const { return m_impl ? m_impl->volume.load() : 1.0f; }
-    bool MediaPlayer::HasVideo() const { return m_impl && m_impl->hasVideo.load(); }
-    bool MediaPlayer::HasAudio() const { return m_impl && m_impl->hasAudio.load(); }
-    double MediaPlayer::DurationMs() const { return m_impl ? m_impl->durationMs.load() : 0.0; }
-    double MediaPlayer::PositionMs() const { return m_impl ? m_impl->CurrentPositionMs() : 0.0; }
-    bool MediaPlayer::IsEnded() const { return m_impl && m_impl->ended.load(); }
-    std::wstring MediaPlayer::LastError() const { return m_impl ? m_impl->error : std::wstring(); }
+    bool MediaPlayer::IsPlaying() const { return m_impl && m_impl->isPlaying.load(); }
+    bool MediaPlayer::IsLoop() const { return m_impl && m_impl->isLooping.load(); }
+    bool MediaPlayer::IsMuted() const { return m_impl && m_impl->isMuted.load(); }
+    float MediaPlayer::Volume() const { return m_impl ? m_impl->volumeLevel.load() : 1.0f; }
+    bool MediaPlayer::HasVideo() const { return m_impl && m_impl->hasVideoStream.load(); }
+    bool MediaPlayer::HasAudio() const { return m_impl && m_impl->hasAudioStream.load(); }
+    double MediaPlayer::DurationMs() const { return m_impl ? m_impl->totalDurationMs.load() : 0.0; }
+    double MediaPlayer::PositionMs() const { return m_impl ? m_impl->ComputeClockMs() : 0.0; }
+    bool MediaPlayer::IsEnded() const { return m_impl && m_impl->reachedEnd.load(); }
+    std::wstring MediaPlayer::LastError() const { return m_impl ? m_impl->lastError : std::wstring(); }
 
     bool MediaPlayer::TakeFrame(std::vector<BYTE>& outBgra, UINT& outWidth, UINT& outHeight, unsigned long long& outSerial) {
         if (!m_impl) return false;
-        std::lock_guard<std::mutex> lock(m_impl->frameMtx);
-        if (m_impl->frameSerial == m_impl->frameTakenSerial || m_impl->frameBgra.empty()) return false;
-        outBgra = m_impl->frameBgra;
-        outWidth = m_impl->frameW;
-        outHeight = m_impl->frameH;
-        outSerial = m_impl->frameSerial;
-        m_impl->frameTakenSerial = m_impl->frameSerial;
+        std::lock_guard<std::mutex> lock(m_impl->videoMutex);
+        if (m_impl->producedFrameId == m_impl->consumedFrameId || m_impl->latestBgra.empty()) return false;
+        outBgra = m_impl->latestBgra;
+        outWidth = m_impl->frameWidth;
+        outHeight = m_impl->frameHeight;
+        outSerial = m_impl->producedFrameId;
+        m_impl->consumedFrameId = m_impl->producedFrameId;
         return true;
     }
 

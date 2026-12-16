@@ -15,6 +15,7 @@
 #include "media/MediaPlayer.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cctype>
 #include <cstring>
@@ -27,18 +28,13 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include <wincodec.h>
 #include <shlwapi.h>
 
 #pragma comment(lib, "d2d1.lib")
+#pragma comment(lib, "dwrite.lib")
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "shlwapi.lib")
-
-// Функции для работы с Direct2D и WIC
-void InitializeDirect2D(ID2D1Factory** pFactory, ID2D1HwndRenderTarget** pRenderTarget);
-void CreateBitmapFromUri(IWICImagingFactory* pWicFactory, const wchar_t* uri, IWICBitmapSource** ppBitmapSource);
-
 
 namespace {
 
@@ -145,7 +141,6 @@ namespace {
         return icon;
     }
 
-    // Запасные значения, если локальный профиль и settings.json ещё пустые
     constexpr const char* DEFAULT_API_KEY = "";
     constexpr const char* DEFAULT_USER_ID = "";
 
@@ -185,6 +180,13 @@ namespace {
         WM_APP_PLAYER_READY = WM_APP + 5
     };
 
+    enum NavIconKind {
+        NAV_ICON_SEARCH = 0,
+        NAV_ICON_FEED = 1,
+        NAV_ICON_PROFILES = 2,
+        NAV_ICON_SETTINGS = 3
+    };
+
     struct LocalProfile {
         std::wstring name = L"Default";
         std::wstring apiKey{};
@@ -194,9 +196,6 @@ namespace {
         std::wstring theme = L"obsidian";
     };
 
-    // ---------------------------------------------------------------------
-    // Палитры тем оформления (5 тем, мгновенное переключение)
-    // ---------------------------------------------------------------------
     std::string WideToUtf8(const std::wstring& ws);
 
     struct ThemePalette {
@@ -223,20 +222,20 @@ namespace {
 
     const ThemePalette kThemes[] = {
         { L"obsidian", L"Obsidian Ember",
-          ColorFromHex(0x0B0D11), ColorFromHex(0x141820), ColorFromHex(0x1C212B), ColorFromHex(0x10141B),
-          ColorFromHex(0x3D4554), ColorFromHex(0xF2731A), ColorFromHex(0xF0F2F7), ColorFromHex(0x9EA8B8), false },
+          ColorFromHex(0x0B0D11), ColorFromHex(0x131720), ColorFromHex(0x1A202C), ColorFromHex(0x0F131A),
+          ColorFromHex(0x2D3646), ColorFromHex(0xF2731A), ColorFromHex(0xF3F5F9), ColorFromHex(0x9AA5B6), false },
         { L"nordic", L"Nordic Frost",
-          ColorFromHex(0x0E141B), ColorFromHex(0x16202A), ColorFromHex(0x1E2B38), ColorFromHex(0x121B24),
-          ColorFromHex(0x2E4152), ColorFromHex(0x38BDF8), ColorFromHex(0xE8F1F8), ColorFromHex(0x93A7B8), false },
+          ColorFromHex(0x0D131A), ColorFromHex(0x141E28), ColorFromHex(0x1C2836), ColorFromHex(0x101821),
+          ColorFromHex(0x2A3D4F), ColorFromHex(0x38BDF8), ColorFromHex(0xECF4FA), ColorFromHex(0x8FA4B8), false },
         { L"violet", L"Cyber Violet",
-          ColorFromHex(0x0E0B16), ColorFromHex(0x171224), ColorFromHex(0x221A34), ColorFromHex(0x130F1E),
-          ColorFromHex(0x3B2E55), ColorFromHex(0xA855F7), ColorFromHex(0xF1ECFA), ColorFromHex(0xA79BC0), false },
+          ColorFromHex(0x0D0A14), ColorFromHex(0x161123), ColorFromHex(0x201832), ColorFromHex(0x120D1D),
+          ColorFromHex(0x382B52), ColorFromHex(0xA855F7), ColorFromHex(0xF4EFFE), ColorFromHex(0xA498BE), false },
         { L"emerald", L"Emerald Dusk",
-          ColorFromHex(0x0A120F), ColorFromHex(0x111D19), ColorFromHex(0x182923), ColorFromHex(0x0D1714),
-          ColorFromHex(0x2A443B), ColorFromHex(0x10B981), ColorFromHex(0xE9F5F0), ColorFromHex(0x8FAEA2), false },
+          ColorFromHex(0x09110E), ColorFromHex(0x101C18), ColorFromHex(0x172722), ColorFromHex(0x0C1512),
+          ColorFromHex(0x274037), ColorFromHex(0x10B981), ColorFromHex(0xECF7F2), ColorFromHex(0x8BA99E), false },
         { L"paper", L"Warm Paper",
-          ColorFromHex(0xF4F1EA), ColorFromHex(0xEAE5DA), ColorFromHex(0xFFFFFF), ColorFromHex(0xE4DFD3),
-          ColorFromHex(0xCFC8BA), ColorFromHex(0xD95D1E), ColorFromHex(0x181B20), ColorFromHex(0x6B6F78), true },
+          ColorFromHex(0xF4F1EA), ColorFromHex(0xEAE5DA), ColorFromHex(0xFFFFFF), ColorFromHex(0xE3DDD0),
+          ColorFromHex(0xCCC4B4), ColorFromHex(0xD95D1E), ColorFromHex(0x181B20), ColorFromHex(0x666B75), true },
     };
     constexpr int kThemeCount = 5;
 
@@ -245,13 +244,6 @@ namespace {
             if (key == WideToUtf8(kThemes[i].key)) return kThemes[i];
         }
         return kThemes[0];
-    }
-
-    int ThemeIndexFromKey(const std::string& key) {
-        for (int i = 0; i < kThemeCount; ++i) {
-            if (key == WideToUtf8(kThemes[i].key)) return i;
-        }
-        return 0;
     }
 
     struct DecodedImage {
@@ -835,6 +827,7 @@ namespace {
     }
 
     struct WindowAppState {
+        std::atomic<bool> shuttingDown{ false };
         rorno::native::RornoCore core{ std::string{} };
         rorno::native::AppConfigData config{};
         std::vector<LocalProfile> profiles{};
@@ -875,7 +868,6 @@ namespace {
         int hoveredCard = -1;
         int hoveredNav = -1;
         int hoveredChip = -1;
-        int hoveredCardFav = -1;
         bool trackMouse = false;
         int visibleCardCount = 0;
         double fpsValue = 0.0;
@@ -894,7 +886,7 @@ namespace {
         int caretPos = 0;
         int selAnchor = 0;
         bool draftAuthCleared = false;
-        int generationId = 0;
+        std::atomic<int> generationId{ 0 };
         bool isSearching = false;
         int currentPage = 0;
         int scrollOffsetY = 0;
@@ -903,13 +895,12 @@ namespace {
 
         bool fullscreenOpen = false;
         size_t fullscreenCardIndex = 0;
-        int fullscreenGeneration = 0;
+        std::atomic<int> fullscreenGeneration{ 0 };
         bool fullscreenLoading = false;
         bool fullscreenFailed = false;
         std::wstring fullscreenStatus{};
         ID2D1Bitmap* fullscreenBitmap = nullptr;
 
-        // Медиаплеер (видео/аудио) в полноэкранном просмотрщике.
         rorno::native::MediaPlayer player{};
         bool playerActive = false;
         bool playerLoading = false;
@@ -997,7 +988,7 @@ namespace {
         const long long m = totalSec / 60;
         const long long s = totalSec % 60;
         wchar_t buf[32]{};
-        swprintf(buf, 32, L"%02lld:%02lld", m, s);
+        swprintf_s(buf, L"%02lld:%02lld", m, s);
         return buf;
     }
 
@@ -1006,12 +997,12 @@ namespace {
     }
 
     void StartPlayerForCard(HWND hwnd, WindowAppState* state, size_t idx) {
-        if (!state || idx >= state->items.size()) return;
+        if (!state || state->shuttingDown.load() || idx >= state->items.size()) return;
         const CardItem& card = state->items[idx];
         const rorno::native::PostItem& post = card.post;
 
         StopPlayer(state);
-        const int gen = state->fullscreenGeneration;
+        const int gen = state->fullscreenGeneration.load();
         state->playerLoading = true;
         state->playerIsVideo = post.isVideo || post.kind() == rorno::native::MediaKind::Video;
         state->playerIsAudio = post.isAudio || post.kind() == rorno::native::MediaKind::Audio;
@@ -1025,12 +1016,12 @@ namespace {
         const rorno::native::PostItem postCopy = post;
 
         std::thread([hwnd, state, gen, url, downloadDir, timeoutCopy, corePtr, postCopy]() {
+            if (state->shuttingDown.load()) return;
             auto* res = new PlayerResultPayload();
             res->generation = gen;
 
             std::wstring localPath;
             if (!url.empty() && (url.rfind(L"http://", 0) == 0 || url.rfind(L"https://", 0) == 0)) {
-                // Скачиваем во временный кэш рядом с профилем.
                 std::string cacheDir = corePtr->ensureDirectoryExists(WideToUtf8(downloadDir));
                 if (cacheDir.empty()) cacheDir = ".";
                 std::string fileName = rorno::native::RornoCore::buildMediaFileName(postCopy);
@@ -1054,7 +1045,7 @@ namespace {
             res->localPath = localPath;
             res->ok = !localPath.empty();
 
-            if (state->fullscreenGeneration != gen || !state->fullscreenOpen) {
+            if (state->shuttingDown.load() || state->fullscreenGeneration.load() != gen || !state->fullscreenOpen) {
                 delete res;
                 return;
             }
@@ -1063,7 +1054,9 @@ namespace {
                 delete state->pendingPlayer;
                 state->pendingPlayer = res;
             }
-            PostMessageW(hwnd, WM_APP_PLAYER_READY, 0, 0);
+            if (!state->shuttingDown.load() && IsWindow(hwnd)) {
+                PostMessageW(hwnd, WM_APP_PLAYER_READY, 0, 0);
+            }
             }).detach();
     }
 
@@ -1118,6 +1111,12 @@ namespace {
         state->pendingPlayer = nullptr;
     }
 
+    D2D1_COLOR_F ComputeOverlayColor(const ThemePalette& pal) {
+        return pal.light
+            ? D2D1::ColorF(0.08f, 0.09f, 0.12f, 0.68f)
+            : D2D1::ColorF(0.02f, 0.03f, 0.05f, 0.90f);
+    }
+
     HRESULT EnsureDeviceResources(HWND hwnd, WindowAppState* state) {
         if (!state || !state->d2dFactory) return E_FAIL;
         if (state->renderTarget) return S_OK;
@@ -1140,15 +1139,12 @@ namespace {
         };
 
         const ThemePalette& pal = GetThemePalette(state->themeKey);
-        const D2D1_COLOR_F overlayCol = pal.light
-            ? D2D1::ColorF(0.10f, 0.11f, 0.13f, 0.55f)
-            : D2D1::ColorF(0.02f, 0.03f, 0.04f, 0.86f);
         const BrushSpec specs[] = {
             { &state->bgBrush, pal.bg },
             { &state->panelBrush, pal.panel },
             { &state->cardBrush, pal.card },
             { &state->thumbBgBrush, pal.thumbBg },
-            { &state->overlayBrush, overlayCol },
+            { &state->overlayBrush, ComputeOverlayColor(pal) },
             { &state->borderBrush, pal.border },
             { &state->accentBrush, pal.accent },
             { &state->textBrush, pal.text },
@@ -1168,15 +1164,12 @@ namespace {
     void RebuildBrushesForTheme(WindowAppState* state) {
         if (!state || !state->renderTarget) return;
         const ThemePalette& pal = GetThemePalette(state->themeKey);
-        const D2D1_COLOR_F overlayCol = pal.light
-            ? D2D1::ColorF(0.10f, 0.11f, 0.13f, 0.55f)
-            : D2D1::ColorF(0.02f, 0.03f, 0.04f, 0.86f);
         struct B { ID2D1SolidColorBrush** b; D2D1_COLOR_F c; };
         const B list[] = {
-            { &state->bgBrush, pal.bg }, { &state->panelBrush, pal.panel },
-            { &state->cardBrush, pal.card }, { &state->thumbBgBrush, pal.thumbBg },
-            { &state->overlayBrush, overlayCol }, { &state->borderBrush, pal.border },
-            { &state->accentBrush, pal.accent }, { &state->textBrush, pal.text },
+            { &state->bgBrush, pal.bg },{ &state->panelBrush, pal.panel },
+            { &state->cardBrush, pal.card },{ &state->thumbBgBrush, pal.thumbBg },
+            { &state->overlayBrush, ComputeOverlayColor(pal) },{ &state->borderBrush, pal.border },
+            { &state->accentBrush, pal.accent },{ &state->textBrush, pal.text },
             { &state->mutedTextBrush, pal.muted },
         };
         for (const auto& e : list) {
@@ -1324,7 +1317,7 @@ namespace {
     }
 
     void OpenFullscreenForCard(HWND hwnd, WindowAppState* state, size_t idx) {
-        if (!state || idx >= state->items.size()) return;
+        if (!state || state->shuttingDown.load() || idx >= state->items.size()) return;
         const CardItem& card = state->items[idx];
         ClearFullscreenBitmap(state);
         StopPlayer(state);
@@ -1358,6 +1351,7 @@ namespace {
         const std::wstring fallbackUrl = card.previewUrl;
 
         std::thread([hwnd, state, idx, targetUrl, fallbackUrl, timeoutCopy, fsGen]() {
+            if (state->shuttingDown.load()) return;
             HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             const bool comInitHere = SUCCEEDED(comHr);
 
@@ -1381,7 +1375,7 @@ namespace {
 
             if (comInitHere) CoUninitialize();
 
-            if (state->fullscreenGeneration != fsGen || !state->fullscreenOpen) {
+            if (state->shuttingDown.load() || state->fullscreenGeneration.load() != fsGen || !state->fullscreenOpen) {
                 delete res;
                 return;
             }
@@ -1390,7 +1384,9 @@ namespace {
                 delete state->pendingFullscreen;
                 state->pendingFullscreen = res;
             }
-            PostMessageW(hwnd, WM_APP_FULLSCREEN_READY, 0, 0);
+            if (!state->shuttingDown.load() && IsWindow(hwnd)) {
+                PostMessageW(hwnd, WM_APP_FULLSCREEN_READY, 0, 0);
+            }
             }).detach();
     }
 
@@ -1410,7 +1406,7 @@ namespace {
     }
 
     void RequestPreviewForCard(HWND hwnd, WindowAppState* state, size_t idx, int expectedGen) {
-        if (!state || idx >= state->items.size()) return;
+        if (!state || state->shuttingDown.load() || idx >= state->items.size()) return;
         CardItem& card = state->items[idx];
         if (card.previewRequested || card.previewFailed || card.d2dBitmap || card.previewUrl.empty()) return;
 
@@ -1419,6 +1415,7 @@ namespace {
         const int timeoutCopy = state->config.timeoutSeconds;
 
         std::thread([hwnd, state, idx, urlCopy, timeoutCopy, expectedGen]() {
+            if (state->shuttingDown.load()) return;
             HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             const bool comInitHere = SUCCEEDED(comHr);
 
@@ -1433,7 +1430,7 @@ namespace {
 
             if (comInitHere) CoUninitialize();
 
-            if (state->generationId != expectedGen) {
+            if (state->shuttingDown.load() || state->generationId.load() != expectedGen) {
                 delete res;
                 return;
             }
@@ -1441,12 +1438,14 @@ namespace {
                 std::lock_guard<std::mutex> lock(state->pendingMutex);
                 state->pendingPreviews.push_back(res);
             }
-            PostMessageW(hwnd, WM_APP_PREVIEW_READY, 0, 0);
+            if (!state->shuttingDown.load() && IsWindow(hwnd)) {
+                PostMessageW(hwnd, WM_APP_PREVIEW_READY, 0, 0);
+            }
             }).detach();
     }
 
     void StartSavePostMediaAsync(HWND hwnd, WindowAppState* state, const rorno::native::PostItem& post) {
-        if (!state) return;
+        if (!state || state->shuttingDown.load()) return;
         const std::string dirCopy = state->config.downloadDir;
         const int timeoutCopy = state->config.timeoutSeconds;
         const rorno::native::RornoCore* corePtr = &state->core;
@@ -1455,6 +1454,7 @@ namespace {
         InvalidateRect(hwnd, nullptr, FALSE);
 
         std::thread([hwnd, state, corePtr, post, dirCopy, timeoutCopy]() {
+            if (state->shuttingDown.load()) return;
             std::string savedPath;
             std::string err;
             const bool ok = corePtr->savePostMedia(post, dirCopy, timeoutCopy, savedPath, err);
@@ -1465,17 +1465,23 @@ namespace {
                 ? (L"Сохранено в: " + Utf8ToWide(savedPath))
                 : (L"Ошибка сохранения: " + Utf8ToWide(err));
 
+            if (state->shuttingDown.load()) {
+                delete payload;
+                return;
+            }
             {
                 std::lock_guard<std::mutex> lock(state->pendingMutex);
                 delete state->pendingSave;
                 state->pendingSave = payload;
             }
-            PostMessageW(hwnd, WM_APP_SAVE_DONE, 0, 0);
+            if (!state->shuttingDown.load() && IsWindow(hwnd)) {
+                PostMessageW(hwnd, WM_APP_SAVE_DONE, 0, 0);
+            }
             }).detach();
     }
 
     void StartAsyncSearch(HWND hwnd, WindowAppState* state, int targetPage) {
-        if (!state || state->isSearching) return;
+        if (!state || state->shuttingDown.load() || state->isSearching) return;
         if (state->viewMode == MODE_FAVORITES) {
             ApplyFilterSortAndRebuildCards(hwnd, state);
             return;
@@ -1507,6 +1513,7 @@ namespace {
         InvalidateRect(hwnd, nullptr, FALSE);
 
         std::thread([hwnd, state, corePtr, wideQuery, utf8Query, pageToLoad, limitCopy, apiKeyCopy, userIdCopy, timeoutCopy, gen]() {
+            if (state->shuttingDown.load()) return;
             auto* payload = new SearchResultPayload();
             payload->query = wideQuery;
             payload->page = pageToLoad;
@@ -1515,7 +1522,7 @@ namespace {
             payload->ok = corePtr->fetchPosts(utf8Query, pageToLoad, limitCopy, apiKeyCopy, userIdCopy, timeoutCopy, payload->rawPosts, err);
             payload->errorText = Utf8ToWide(err);
 
-            if (state->generationId != gen) {
+            if (state->shuttingDown.load() || state->generationId.load() != gen) {
                 delete payload;
                 return;
             }
@@ -1524,7 +1531,9 @@ namespace {
                 delete state->pendingSearch;
                 state->pendingSearch = payload;
             }
-            PostMessageW(hwnd, WM_APP_SEARCH_DONE, 0, 0);
+            if (!state->shuttingDown.load() && IsWindow(hwnd)) {
+                PostMessageW(hwnd, WM_APP_SEARCH_DONE, 0, 0);
+            }
             }).detach();
     }
 
@@ -1568,8 +1577,6 @@ namespace {
             }
             LocalProfile& cur = state->profiles[state->activeProfileIndex];
             cur.name = state->draftProfileName.empty() ? L"Локальный профиль" : state->draftProfileName;
-            // Не затираем сохранённые API Key / User ID пустыми строками,
-            // если пользователь явно не нажал «Очистить API/ID».
             if (!state->draftApiKey.empty() || state->draftAuthCleared) {
                 cur.apiKey = state->draftApiKey;
             }
@@ -1657,8 +1664,6 @@ namespace {
         const float top = 12.0f;
         const float bot = 38.0f;
 
-        // Верхняя строка: справа Direct2D-кнопки «Профиль» и «Избранное»,
-        // левее них — дочерние Win32-кнопки «Назад», «Далее», «Обновить».
         const float profileW = std::clamp(width * 0.14f, 120.0f, 176.0f);
         const float favW = std::clamp(width * 0.11f, 100.0f, 132.0f);
         const float refreshW = std::clamp(width * 0.09f, 84.0f, 114.0f);
@@ -1673,16 +1678,14 @@ namespace {
 
         r.titleRect = D2D1::RectF(18.0f, 11.0f, std::min(190.0f, std::max(120.0f, r.prevBtn.left - 8.0f)), 42.0f);
 
-        // Плитки навигации со значками: Поиск / Лента / Профили / Настройки.
-        // Размещаются между заголовком и правой группой кнопок; при нехватке места скрываются.
         const float navLeft = r.titleRect.right + 14.0f;
         const float navRight = r.prevBtn.left - 12.0f;
         const float navAvail = navRight - navLeft;
         const float navGap = 6.0f;
         const float navTileW = (navAvail - navGap * 3.0f) / 4.0f;
-        if (navTileW >= 44.0f) {
+        if (navTileW >= 48.0f) {
             r.navVisible = true;
-            const float tw = std::min(navTileW, 104.0f);
+            const float tw = std::min(navTileW, 108.0f);
             float nx = navLeft;
             r.navSearch = D2D1::RectF(nx, 10.0f, nx + tw, 40.0f); nx += tw + navGap;
             r.navFeed = D2D1::RectF(nx, 10.0f, nx + tw, 40.0f); nx += tw + navGap;
@@ -1690,7 +1693,6 @@ namespace {
             r.navSettings = D2D1::RectF(nx, 10.0f, nx + tw, 40.0f);
         }
 
-        // Вторая строка: поля тега/чёрного списка, сортировка и чипы типов медиа.
         const float r2Top = 48.0f;
         const float r2Bot = 74.0f;
         const float leftMargin = 18.0f;
@@ -1741,7 +1743,7 @@ namespace {
                 std::max<int>(1, static_cast<int>(r.right - r.left)),
                 std::max<int>(1, static_cast<int>(r.bottom - r.top)),
                 TRUE);
-        };
+            };
         place(state->prevBtnHwnd, bars.prevBtn);
         place(state->nextBtnHwnd, bars.nextBtn);
         place(state->refreshBtnHwnd, bars.refreshBtn);
@@ -1810,7 +1812,6 @@ namespace {
         const float row7Y = firstY + rowGap * 6.0f + 4.0f;
         r.maximizedBox = D2D1::RectF(left + padX, row7Y, left + padX + 270.0f, row7Y + 24.0f);
 
-        // Ряд кнопок выбора темы (5 тем) под чекбоксом.
         const float themeY = row7Y + 32.0f;
         const float themeGap = 6.0f;
         const float themeW = (fieldRight - (left + padX) - themeGap * 4.0f) / 5.0f;
@@ -1837,22 +1838,21 @@ namespace {
         const float stepW = 64.0f;
 
         r.closeBtn = D2D1::RectF(std::max(440.0f, width - closeW - 18.0f), top, std::max(572.0f, width - 18.0f), bot);
-        r.saveBtn = D2D1::RectF(r.closeBtn.left - saveW - 8.0f, top, r.closeBtn.left - 8.0f, bot);
-        r.favBtn = D2D1::RectF(r.saveBtn.left - favW - 8.0f, top, r.saveBtn.left - 8.0f, bot);
-        r.nextBtn = D2D1::RectF(r.favBtn.left - stepW - 8.0f, top, r.favBtn.left - 8.0f, bot);
-        r.prevBtn = D2D1::RectF(r.nextBtn.left - stepW - 6.0f, top, r.nextBtn.left - 6.0f, bot);
+        r.saveBtn = D2D1::RectF(r.closeBtn.left - saveW - 10.0f, top, r.closeBtn.left - 10.0f, bot);
+        r.favBtn = D2D1::RectF(r.saveBtn.left - favW - 10.0f, top, r.saveBtn.left - 10.0f, bot);
+        r.nextBtn = D2D1::RectF(r.favBtn.left - stepW - 10.0f, top, r.favBtn.left - 10.0f, bot);
+        r.prevBtn = D2D1::RectF(r.nextBtn.left - stepW - 8.0f, top, r.nextBtn.left - 8.0f, bot);
         return r;
     }
 
     FullscreenPlayerRects GetFullscreenPlayerRects(float width, float height) {
         FullscreenPlayerRects r{};
-        const float barH = 64.0f;
+        const float barH = 66.0f;
         const float barTop = height - barH;
         r.bar = D2D1::RectF(0.0f, barTop, width, height);
 
         const float padX = 18.0f;
         const float rowTop = barTop + 10.0f;
-        const float rowBot = barTop + 40.0f;
         const float btnH = 30.0f;
 
         const float playW = 96.0f;
@@ -2066,14 +2066,15 @@ namespace {
         const std::wstring& placeholder,
         bool masked = false) {
         const bool isActive = (state->activeField == fieldId);
-        rt->FillRectangle(rect, state->cardBrush);
-        rt->DrawRectangle(rect, isActive ? state->accentBrush : state->borderBrush, isActive ? 2.0f : 1.0f);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(rect, 7.0f, 7.0f), state->cardBrush);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(rect, 7.0f, 7.0f),
+            isActive ? state->accentBrush : state->borderBrush, isActive ? 2.0f : 1.0f);
 
         std::wstring shown = value;
         if (masked && !value.empty()) {
             shown.assign(value.size(), L'•');
         }
-        const D2D1_RECT_F textRect = D2D1::RectF(rect.left + 8.0f, rect.top + 5.0f, rect.right - 8.0f, rect.bottom - 3.0f);
+        const D2D1_RECT_F textRect = D2D1::RectF(rect.left + 9.0f, rect.top + 5.0f, rect.right - 9.0f, rect.bottom - 3.0f);
         if (shown.empty()) {
             DrawString(rt, placeholder, state->smallFormat, textRect, state->mutedTextBrush);
             if (isActive) {
@@ -2082,17 +2083,12 @@ namespace {
             return;
         }
 
-        // Измеряем ширину символов для отрисовки выделения и каретки.
         std::vector<float> advances(shown.size(), 0.0f);
         float totalW = 0.0f;
         if (state->dwriteFactory && state->smallFormat) {
             IDWriteTextLayout* layout = nullptr;
             if (SUCCEEDED(state->dwriteFactory->CreateTextLayout(shown.c_str(), static_cast<UINT32>(shown.size()), state->smallFormat, 10000.0f, 100.0f, &layout)) && layout) {
                 for (size_t i = 0; i < shown.size(); ++i) {
-                    DWRITE_TEXT_METRICS tm{};
-                    if (SUCCEEDED(layout->GetMetrics(&tm))) {
-                        // приближённая оценка по средней ширине
-                    }
                     DWRITE_HIT_TEST_METRICS hm{};
                     float x = 0.0f, y = 0.0f;
                     if (SUCCEEDED(layout->HitTestTextPosition(static_cast<UINT32>(i), FALSE, &x, &y, &hm))) {
@@ -2111,7 +2107,7 @@ namespace {
             if (idx <= 0) return 0.0f;
             if (idx >= static_cast<int>(shown.size())) return totalW;
             return advances[static_cast<size_t>(idx)];
-        };
+            };
 
         if (isActive) {
             int s = 0, e = 0;
@@ -2137,29 +2133,85 @@ namespace {
         const D2D1_RECT_F& rect,
         const std::wstring& label,
         bool active) {
-        rt->FillRectangle(rect, active ? state->accentBrush : state->cardBrush);
-        rt->DrawRectangle(rect, active ? state->accentBrush : state->borderBrush, 1.0f);
-        DrawString(rt, label, state->smallFormat, D2D1::RectF(rect.left + 6.0f, rect.top + 5.0f, rect.right - 4.0f, rect.bottom - 3.0f), state->textBrush);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(rect, 7.0f, 7.0f), active ? state->accentBrush : state->cardBrush);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(rect, 7.0f, 7.0f), active ? state->accentBrush : state->borderBrush, 1.0f);
+        DrawString(rt, label, state->smallFormat, D2D1::RectF(rect.left + 8.0f, rect.top + 5.0f, rect.right - 6.0f, rect.bottom - 3.0f), state->textBrush);
+    }
+
+    void DrawVectorNavIcon(ID2D1HwndRenderTarget* rt, NavIconKind kind, const D2D1_RECT_F& box, ID2D1SolidColorBrush* brush) {
+        if (!rt || !brush) return;
+        const float cx = (box.left + box.right) * 0.5f;
+        const float cy = (box.top + box.bottom) * 0.5f;
+        const float s = std::min(box.right - box.left, box.bottom - box.top) * 0.34f;
+
+        switch (kind) {
+        case NAV_ICON_SEARCH: {
+            const float r = s * 0.65f;
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx - r * 0.2f, cy - r * 0.2f), r, r), brush, 1.8f);
+            rt->DrawLine(
+                D2D1::Point2F(cx + r * 0.3f, cy + r * 0.3f),
+                D2D1::Point2F(cx + s * 0.85f, cy + s * 0.85f),
+                brush, 2.0f);
+            break;
+        }
+        case NAV_ICON_FEED: {
+            for (int row = -1; row <= 1; ++row) {
+                const float y = cy + static_cast<float>(row) * (s * 0.55f);
+                rt->DrawLine(D2D1::Point2F(cx - s * 0.75f, y), D2D1::Point2F(cx + s * 0.75f, y), brush, 1.8f);
+            }
+            break;
+        }
+        case NAV_ICON_PROFILES: {
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy - s * 0.32f), s * 0.42f, s * 0.42f), brush, 1.8f);
+            rt->DrawLine(D2D1::Point2F(cx - s * 0.72f, cy + s * 0.72f), D2D1::Point2F(cx + s * 0.72f, cy + s * 0.72f), brush, 1.8f);
+
+            ID2D1PathGeometry* path = nullptr;
+            ID2D1GeometrySink* sink = nullptr;
+            if (state->d2dFactory && SUCCEEDED(state->d2dFactory->CreatePathGeometry(&path)) && path) {
+                if (SUCCEEDED(path->Open(&sink)) && sink) {
+                    sink->BeginFigure(D2D1::Point2F(cx - s * 0.72f, cy + s * 0.72f), D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink->AddArc(D2D1::ArcSegment(
+                        D2D1::Point2F(cx + s * 0.72f, cy + s * 0.72f),
+                        D2D1::SizeF(s * 0.72f, s * 0.52f),
+                        0.0f,
+                        D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                        D2D1_ARC_SIZE_SMALL));
+                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink->Close();
+                    sink->Release();
+                }
+                rt->DrawGeometry(path, brush, 1.8f);
+                path->Release();
+            }
+            break;
+        }
     }
 
     void DrawNavTile(ID2D1HwndRenderTarget* rt, WindowAppState* state, const D2D1_RECT_F& rect,
-        const std::wstring& glyph, const std::wstring& label, bool active, bool hovered) {
+        NavIconKind iconKind, const std::wstring& label, bool active, bool hovered) {
         const ThemePalette& pal = GetThemePalette(state->themeKey);
         const D2D1_COLOR_F fill = active
-            ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.92f)
-            : (hovered ? D2D1::ColorF(pal.card.r, pal.card.g, pal.card.b, 0.95f)
-                       : D2D1::ColorF(pal.card.r, pal.card.g, pal.card.b, 0.55f));
+            ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.94f)
+            : (hovered ? D2D1::ColorF(pal.card.r, pal.card.g, pal.card.b, 0.96f)
+                : D2D1::ColorF(pal.card.r, pal.card.g, pal.card.b, 0.58f));
         ID2D1SolidColorBrush* b = nullptr;
         if (SUCCEEDED(rt->CreateSolidColorBrush(fill, &b)) && b) {
-            rt->FillRoundedRectangle(D2D1::RoundedRect(rect, 8.0f, 8.0f), b);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(rect, 9.0f, 9.0f), b);
             b->Release();
         }
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(rect, 8.0f, 8.0f),
-            active ? state->accentBrush : state->borderBrush, 1.0f);
-        const D2D1_RECT_F glyphRect = D2D1::RectF(rect.left + 8.0f, rect.top + 4.0f, rect.left + 30.0f, rect.bottom - 2.0f);
-        DrawString(rt, glyph, state->bodyFormat, glyphRect, state->textBrush);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(rect, 9.0f, 9.0f),
+            active ? state->accentBrush : state->borderBrush, active ? 1.5f : 1.0f);
+
+        if (active) {
+            rt->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(rect.left + 8.0f, rect.bottom - 3.5f, rect.right - 8.0f, rect.bottom - 1.0f), 1.5f, 1.5f),
+                state->textBrush);
+        }
+
+        const D2D1_RECT_F iconRect = D2D1::RectF(rect.left + 6.0f, rect.top + 3.0f, rect.left + 28.0f, rect.bottom - 3.0f);
+        DrawVectorNavIcon(rt, iconKind, iconRect, state->textBrush);
         DrawString(rt, label, state->smallFormat,
-            D2D1::RectF(rect.left + 30.0f, rect.top + 6.0f, rect.right - 4.0f, rect.bottom - 2.0f), state->textBrush);
+            D2D1::RectF(rect.left + 28.0f, rect.top + 6.0f, rect.right - 4.0f, rect.bottom - 2.0f), state->textBrush);
     }
 
     void OnPaintSettingsOverlay(ID2D1HwndRenderTarget* rt, WindowAppState* state, float w, float h) {
@@ -2170,8 +2222,8 @@ namespace {
         const float anim = std::clamp(state->modalAnim, 0.0f, 1.0f);
         const float slide = (1.0f - anim) * 18.0f;
         const D2D1_RECT_F modalBox = D2D1::RectF(r.modalBox.left, r.modalBox.top + slide, r.modalBox.right, r.modalBox.bottom + slide);
-        rt->FillRectangle(modalBox, state->panelBrush);
-        rt->DrawRectangle(modalBox, state->borderBrush, 1.5f);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(modalBox, 14.0f, 14.0f), state->panelBrush);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(modalBox, 14.0f, 14.0f), state->borderBrush, 1.5f);
 
         DrawString(rt, L"Локальный профиль и настройки Rorno v2.4 PC", state->titleFormat,
             D2D1::RectF(r.modalBox.left + 20.0f, r.modalBox.top + 12.0f, r.modalBox.right - 20.0f, r.modalBox.top + 42.0f), state->textBrush);
@@ -2180,8 +2232,8 @@ namespace {
         DrawString(rt, L"Профили: " + profilePath, state->smallFormat,
             D2D1::RectF(r.modalBox.left + 20.0f, r.modalBox.top + 48.0f, r.openFolderBtn.left - 10.0f, r.modalBox.top + 72.0f), state->mutedTextBrush);
 
-        rt->FillRectangle(r.openFolderBtn, state->cardBrush);
-        rt->DrawRectangle(r.openFolderBtn, state->borderBrush, 1.0f);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(r.openFolderBtn, 7.0f, 7.0f), state->cardBrush);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(r.openFolderBtn, 7.0f, 7.0f), state->borderBrush, 1.0f);
         DrawString(rt, L"Открыть папку", state->smallFormat,
             D2D1::RectF(r.openFolderBtn.left + 12.0f, r.openFolderBtn.top + 4.0f, r.openFolderBtn.right - 6.0f, r.openFolderBtn.bottom), state->textBrush);
 
@@ -2193,41 +2245,20 @@ namespace {
         DrawString(rt, profCounter, state->bodyFormat, D2D1::RectF(labelLeft, r.profileNameBox.top + 4.0f, labelRight, r.profileNameBox.bottom), state->textBrush);
         DrawInputBox(rt, state, FIELD_SET_PROFILE_NAME, r.profileNameBox, state->draftProfileName, L"Имя профиля...");
 
-        rt->FillRectangle(r.cycleProfileBtn, state->cardBrush);
-        rt->DrawRectangle(r.cycleProfileBtn, state->borderBrush, 1.0f);
-        DrawString(rt, L"Сменить", state->smallFormat,
-            D2D1::RectF(r.cycleProfileBtn.left + 20.0f, r.cycleProfileBtn.top + 5.0f, r.cycleProfileBtn.right - 4.0f, r.cycleProfileBtn.bottom), state->textBrush);
-
-        rt->FillRectangle(r.newProfileBtn, state->cardBrush);
-        rt->DrawRectangle(r.newProfileBtn, state->borderBrush, 1.0f);
-        DrawString(rt, L"+ Новый", state->smallFormat,
-            D2D1::RectF(r.newProfileBtn.left + 14.0f, r.newProfileBtn.top + 5.0f, r.newProfileBtn.right - 4.0f, r.newProfileBtn.bottom), state->textBrush);
-
-        rt->FillRectangle(r.deleteProfileBtn, state->cardBrush);
-        rt->DrawRectangle(r.deleteProfileBtn, state->borderBrush, 1.0f);
-        DrawString(rt, L"Удалить", state->smallFormat,
-            D2D1::RectF(r.deleteProfileBtn.left + 14.0f, r.deleteProfileBtn.top + 5.0f, r.deleteProfileBtn.right - 4.0f, r.deleteProfileBtn.bottom), state->textBrush);
+        DrawChipButton(rt, state, r.cycleProfileBtn, L"Сменить", false);
+        DrawChipButton(rt, state, r.newProfileBtn, L"+ Новый", false);
+        DrawChipButton(rt, state, r.deleteProfileBtn, L"Удалить", false);
 
         DrawString(rt, L"API Key:", state->bodyFormat, D2D1::RectF(labelLeft, r.apiKeyBox.top + 4.0f, labelRight, r.apiKeyBox.bottom), state->textBrush);
         DrawInputBox(rt, state, FIELD_SET_API_KEY, r.apiKeyBox, state->draftApiKey, L"Введите API Key...", state->maskApiKey);
 
-        rt->FillRectangle(r.maskApiKeyBtn, state->cardBrush);
-        rt->DrawRectangle(r.maskApiKeyBtn, state->borderBrush, 1.0f);
-        DrawString(rt, state->maskApiKey ? L"Показать" : L"Скрыть", state->smallFormat,
-            D2D1::RectF(r.maskApiKeyBtn.left + 14.0f, r.maskApiKeyBtn.top + 5.0f, r.maskApiKeyBtn.right - 4.0f, r.maskApiKeyBtn.bottom), state->textBrush);
-
-        rt->FillRectangle(r.pasteApiKeyBtn, state->cardBrush);
-        rt->DrawRectangle(r.pasteApiKeyBtn, state->borderBrush, 1.0f);
-        DrawString(rt, L"Вставить", state->smallFormat,
-            D2D1::RectF(r.pasteApiKeyBtn.left + 14.0f, r.pasteApiKeyBtn.top + 5.0f, r.pasteApiKeyBtn.right - 4.0f, r.pasteApiKeyBtn.bottom), state->textBrush);
+        DrawChipButton(rt, state, r.maskApiKeyBtn, state->maskApiKey ? L"Показать" : L"Скрыть", false);
+        DrawChipButton(rt, state, r.pasteApiKeyBtn, L"Вставить", false);
 
         DrawString(rt, L"User ID:", state->bodyFormat, D2D1::RectF(labelLeft, r.userIdBox.top + 4.0f, labelRight, r.userIdBox.bottom), state->textBrush);
         DrawInputBox(rt, state, FIELD_SET_USER_ID, r.userIdBox, state->draftUserId, L"Введите User ID...");
 
-        rt->FillRectangle(r.pasteUserIdBtn, state->cardBrush);
-        rt->DrawRectangle(r.pasteUserIdBtn, state->borderBrush, 1.0f);
-        DrawString(rt, L"Вставить", state->smallFormat,
-            D2D1::RectF(r.pasteUserIdBtn.left + 14.0f, r.pasteUserIdBtn.top + 5.0f, r.pasteUserIdBtn.right - 4.0f, r.pasteUserIdBtn.bottom), state->textBrush);
+        DrawChipButton(rt, state, r.pasteUserIdBtn, L"Вставить", false);
 
         DrawString(rt, L"Тег по умолчанию:", state->bodyFormat, D2D1::RectF(labelLeft, r.queryBox.top + 4.0f, labelRight, r.queryBox.bottom), state->textBrush);
         DrawInputBox(rt, state, FIELD_SET_QUERY, r.queryBox, state->draftQuery, L"cat");
@@ -2244,47 +2275,41 @@ namespace {
         DrawInputBox(rt, state, FIELD_SET_WIDTH, r.widthBox, state->draftWidth, L"1280");
         DrawInputBox(rt, state, FIELD_SET_HEIGHT, r.heightBox, state->draftHeight, L"800");
 
-        rt->FillRectangle(r.maximizedBox, state->draftMaximized ? state->accentBrush : state->cardBrush);
-        rt->DrawRectangle(r.maximizedBox, state->borderBrush, 1.0f);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(r.maximizedBox, 7.0f, 7.0f), state->draftMaximized ? state->accentBrush : state->cardBrush);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(r.maximizedBox, 7.0f, 7.0f), state->borderBrush, 1.0f);
         DrawString(rt, state->draftMaximized ? L"[X] На весь экран при запуске" : L"[ ] На весь экран при запуске", state->bodyFormat,
             D2D1::RectF(r.maximizedBox.left + 8.0f, r.maximizedBox.top + 2.0f, r.maximizedBox.right - 8.0f, r.maximizedBox.bottom + 4.0f), state->textBrush);
 
-        // Кнопки выбора темы (5 тем) с цветовыми образцами.
         for (int i = 0; i < kThemeCount; ++i) {
             const D2D1_RECT_F& tb = r.themeBtns[i];
             const bool sel = (state->draftTheme == kThemes[i].key);
-            rt->FillRectangle(tb, sel ? state->accentBrush : state->cardBrush);
-            rt->DrawRectangle(tb, sel ? state->accentBrush : state->borderBrush, sel ? 2.0f : 1.0f);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(tb, 8.0f, 8.0f), sel ? state->accentBrush : state->cardBrush);
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(tb, 8.0f, 8.0f), sel ? state->accentBrush : state->borderBrush, sel ? 2.0f : 1.0f);
             ID2D1SolidColorBrush* sw = nullptr;
             if (SUCCEEDED(rt->CreateSolidColorBrush(kThemes[i].accent, &sw)) && sw) {
-                rt->FillRectangle(D2D1::RectF(tb.left + 6.0f, tb.top + 8.0f, tb.left + 18.0f, tb.bottom - 8.0f), sw);
+                rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tb.left + 6.0f, tb.top + 8.0f, tb.left + 18.0f, tb.bottom - 8.0f), 3.0f, 3.0f), sw);
                 sw->Release();
             }
             DrawString(rt, kThemes[i].label, state->smallFormat,
                 D2D1::RectF(tb.left + 22.0f, tb.top + 6.0f, tb.right - 4.0f, tb.bottom - 2.0f), state->textBrush);
         }
 
-        rt->FillRectangle(r.clearProfileBtn, state->cardBrush);
-        rt->DrawRectangle(r.clearProfileBtn, state->borderBrush, 1.0f);
-        DrawString(rt, L"Очистить API/ID", state->smallFormat,
-            D2D1::RectF(r.clearProfileBtn.left + 20.0f, r.clearProfileBtn.top + 8.0f, r.clearProfileBtn.right - 8.0f, r.clearProfileBtn.bottom), state->textBrush);
-
-        rt->FillRectangle(r.saveBtn, state->accentBrush);
-        DrawString(rt, L"Сохранить", state->bodyFormat, D2D1::RectF(r.saveBtn.left + 26.0f, r.saveBtn.top + 6.0f, r.saveBtn.right - 8.0f, r.saveBtn.bottom), state->textBrush);
-
-        rt->FillRectangle(r.cancelBtn, state->cardBrush);
-        rt->DrawRectangle(r.cancelBtn, state->borderBrush, 1.0f);
-        DrawString(rt, L"Отмена", state->bodyFormat, D2D1::RectF(r.cancelBtn.left + 30.0f, r.cancelBtn.top + 6.0f, r.cancelBtn.right - 8.0f, r.cancelBtn.bottom), state->textBrush);
+        DrawChipButton(rt, state, r.clearProfileBtn, L"Очистить API/ID", false);
+        DrawChipButton(rt, state, r.saveBtn, L"Сохранить", true);
+        DrawChipButton(rt, state, r.cancelBtn, L"Отмена", false);
     }
 
     void OnPaintFullscreenOverlay(ID2D1HwndRenderTarget* rt, WindowAppState* state, float w, float h) {
         if (!rt || !state || !state->fullscreenOpen) return;
         const ThemePalette& pal = GetThemePalette(state->themeKey);
+        const float fsAnim = std::clamp(state->fullscreenAnim, 0.0f, 1.0f);
+        const float fsShift = (1.0f - fsAnim) * 14.0f;
+
         rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, w, h), state->overlayBrush);
 
         const float topBarH = 58.0f;
         const bool playerMode = state->playerActive || state->playerLoading || state->playerFailed;
-        const float bottomBarH = playerMode ? 64.0f : 38.0f;
+        const float bottomBarH = playerMode ? 66.0f : 38.0f;
 
         rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, w, topBarH), state->panelBrush);
         rt->DrawLine(D2D1::Point2F(0.0f, topBarH), D2D1::Point2F(w, topBarH), state->borderBrush, 1.0f);
@@ -2300,31 +2325,13 @@ namespace {
         }
         DrawString(rt, headerTitle, state->bodyFormat, D2D1::RectF(18.0f, 16.0f, std::max(180.0f, btns.prevBtn.left - 14.0f), 44.0f), state->textBrush);
 
-        rt->FillRectangle(btns.prevBtn, state->cardBrush);
-        rt->DrawRectangle(btns.prevBtn, state->borderBrush, 1.0f);
-        DrawString(rt, L"← Пред.", state->smallFormat,
-            D2D1::RectF(btns.prevBtn.left + 8.0f, btns.prevBtn.top + 8.0f, btns.prevBtn.right - 4.0f, btns.prevBtn.bottom), state->textBrush);
+        DrawChipButton(rt, state, btns.prevBtn, L"← Пред.", false);
+        DrawChipButton(rt, state, btns.nextBtn, L"След. →", false);
+        DrawChipButton(rt, state, btns.favBtn, isFav ? L"★ В избранном" : L"☆ В избранное", isFav);
+        DrawChipButton(rt, state, btns.saveBtn, L"Сохранить файл", false);
+        DrawChipButton(rt, state, btns.closeBtn, L"Закрыть (ESC)", true);
 
-        rt->FillRectangle(btns.nextBtn, state->cardBrush);
-        rt->DrawRectangle(btns.nextBtn, state->borderBrush, 1.0f);
-        DrawString(rt, L"След. →", state->smallFormat,
-            D2D1::RectF(btns.nextBtn.left + 8.0f, btns.nextBtn.top + 8.0f, btns.nextBtn.right - 4.0f, btns.nextBtn.bottom), state->textBrush);
-
-        rt->FillRectangle(btns.favBtn, isFav ? state->accentBrush : state->cardBrush);
-        rt->DrawRectangle(btns.favBtn, isFav ? state->accentBrush : state->borderBrush, 1.0f);
-        DrawString(rt, isFav ? L"★ В избранном" : L"☆ В избранное", state->smallFormat,
-            D2D1::RectF(btns.favBtn.left + 12.0f, btns.favBtn.top + 8.0f, btns.favBtn.right - 6.0f, btns.favBtn.bottom), state->textBrush);
-
-        rt->FillRectangle(btns.saveBtn, state->cardBrush);
-        rt->DrawRectangle(btns.saveBtn, state->borderBrush, 1.0f);
-        DrawString(rt, L"Сохранить файл", state->smallFormat,
-            D2D1::RectF(btns.saveBtn.left + 14.0f, btns.saveBtn.top + 8.0f, btns.saveBtn.right - 6.0f, btns.saveBtn.bottom), state->textBrush);
-
-        rt->FillRectangle(btns.closeBtn, state->accentBrush);
-        DrawString(rt, L"Закрыть (ESC)", state->smallFormat,
-            D2D1::RectF(btns.closeBtn.left + 18.0f, btns.closeBtn.top + 8.0f, btns.closeBtn.right - 6.0f, btns.closeBtn.bottom), state->textBrush);
-
-        const D2D1_RECT_F viewBox = D2D1::RectF(24.0f, topBarH + 14.0f, w - 24.0f, h - bottomBarH - 12.0f);
+        const D2D1_RECT_F viewBox = D2D1::RectF(24.0f, topBarH + 14.0f + fsShift, w - 24.0f, h - bottomBarH - 12.0f + fsShift);
 
         if (playerMode) {
             if (state->playerActive && state->playerIsVideo && state->playerBitmap) {
@@ -2382,39 +2389,28 @@ namespace {
             const double dur = state->playerActive ? state->player.DurationMs() : 0.0;
             const double pos = state->playerActive ? state->player.PositionMs() : 0.0;
 
-            rt->FillRectangle(pr.playBtn, state->cardBrush);
-            rt->DrawRectangle(pr.playBtn, state->borderBrush, 1.0f);
-            DrawString(rt, playing ? L"⏸ Пауза" : L"▶ Play", state->smallFormat,
-                D2D1::RectF(pr.playBtn.left + 10.0f, pr.playBtn.top + 6.0f, pr.playBtn.right - 4.0f, pr.playBtn.bottom), state->textBrush);
+            DrawChipButton(rt, state, pr.playBtn, playing ? L"⏸ Пауза" : L"▶ Play", false);
+            DrawChipButton(rt, state, pr.loopBtn, L"↻ Цикл", state->playerLoop);
+            DrawChipButton(rt, state, pr.muteBtn, state->playerMuted ? L"🔇 Mute" : L"🔊 Звук", state->playerMuted);
 
-            rt->FillRectangle(pr.loopBtn, state->playerLoop ? state->accentBrush : state->cardBrush);
-            rt->DrawRectangle(pr.loopBtn, state->playerLoop ? state->accentBrush : state->borderBrush, 1.0f);
-            DrawString(rt, L"↻ Цикл", state->smallFormat,
-                D2D1::RectF(pr.loopBtn.left + 10.0f, pr.loopBtn.top + 6.0f, pr.loopBtn.right - 4.0f, pr.loopBtn.bottom), state->textBrush);
-
-            rt->FillRectangle(pr.muteBtn, state->playerMuted ? state->accentBrush : state->cardBrush);
-            rt->DrawRectangle(pr.muteBtn, state->playerMuted ? state->accentBrush : state->borderBrush, 1.0f);
-            DrawString(rt, state->playerMuted ? L"🔇 Mute" : L"🔊 Звук", state->smallFormat,
-                D2D1::RectF(pr.muteBtn.left + 8.0f, pr.muteBtn.top + 6.0f, pr.muteBtn.right - 4.0f, pr.muteBtn.bottom), state->textBrush);
-
-            rt->FillRectangle(D2D1::RectF(pr.volumeSlider.left, pr.volumeSlider.top, pr.volumeSlider.right, pr.volumeSlider.bottom), state->borderBrush);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(pr.volumeSlider, 5.0f, 5.0f), state->borderBrush);
             const float volFrac = std::clamp(state->playerVolume, 0.0f, 1.0f);
             const float volX = pr.volumeSlider.left + (pr.volumeSlider.right - pr.volumeSlider.left) * volFrac;
-            rt->FillRectangle(D2D1::RectF(pr.volumeSlider.left, pr.volumeSlider.top, volX, pr.volumeSlider.bottom), state->accentBrush);
-            rt->FillRectangle(D2D1::RectF(volX - 4.0f, pr.volumeSlider.top - 4.0f, volX + 4.0f, pr.volumeSlider.bottom + 4.0f), state->textBrush);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pr.volumeSlider.left, pr.volumeSlider.top, volX, pr.volumeSlider.bottom), 5.0f, 5.0f), state->accentBrush);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(volX - 4.0f, pr.volumeSlider.top - 4.0f, volX + 4.0f, pr.volumeSlider.bottom + 4.0f), 3.0f, 3.0f), state->textBrush);
 
-            rt->FillRectangle(D2D1::RectF(pr.timeline.left, pr.timeline.top, pr.timeline.right, pr.timeline.bottom), state->borderBrush);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(pr.timeline, 5.0f, 5.0f), state->borderBrush);
             const float frac = (dur > 0.0) ? static_cast<float>(std::clamp(pos / dur, 0.0, 1.0)) : 0.0f;
             const float tlX = pr.timeline.left + (pr.timeline.right - pr.timeline.left) * frac;
-            rt->FillRectangle(D2D1::RectF(pr.timeline.left, pr.timeline.top, tlX, pr.timeline.bottom), state->accentBrush);
-            rt->FillRectangle(D2D1::RectF(tlX - 5.0f, pr.timeline.top - 5.0f, tlX + 5.0f, pr.timeline.bottom + 5.0f), state->textBrush);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pr.timeline.left, pr.timeline.top, tlX, pr.timeline.bottom), 5.0f, 5.0f), state->accentBrush);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tlX - 5.0f, pr.timeline.top - 5.0f, tlX + 5.0f, pr.timeline.bottom + 5.0f), 3.0f, 3.0f), state->textBrush);
 
             const std::wstring timeStr = FormatTimeMs(pos) + L" / " + FormatTimeMs(dur);
-            DrawString(rt, timeStr, state->smallFormat, pr.timeText, state->textBrush);
+            DrawString(rt, timeStr, state->smallFormat, D2D1::RectF(pr.timeText.left, pr.timeText.top + 6.0f, pr.timeText.right, pr.timeText.bottom), state->textBrush);
 
             DrawString(rt, L"Space/K — пауза, J/L — перемотка, M — звук, ←/→ — посты, ESC — закрыть",
                 state->smallFormat,
-                D2D1::RectF(pr.bar.left + 18.0f, pr.bar.top + 42.0f, pr.bar.right - 18.0f, pr.bar.bottom - 2.0f),
+                D2D1::RectF(pr.bar.left + 18.0f, pr.bar.top + 43.0f, pr.bar.right - 18.0f, pr.bar.bottom - 2.0f),
                 state->mutedTextBrush);
         }
         else {
@@ -2432,15 +2428,15 @@ namespace {
             const float osdW = 260.0f;
             const float osdH = 44.0f;
             const D2D1_RECT_F osdRect = D2D1::RectF((w - osdW) * 0.5f, topBarH + 18.0f, (w + osdW) * 0.5f, topBarH + 18.0f + osdH);
-            rt->FillRectangle(osdRect, state->cardBrush);
-            rt->DrawRectangle(osdRect, state->accentBrush, 1.5f);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(osdRect, 10.0f, 10.0f), state->cardBrush);
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(osdRect, 10.0f, 10.0f), state->accentBrush, 1.5f);
             DrawString(rt, state->osdText, state->bodyFormat,
                 D2D1::RectF(osdRect.left + 14.0f, osdRect.top + 10.0f, osdRect.right - 10.0f, osdRect.bottom - 4.0f), state->textBrush);
         }
     }
 
     void OnPaint(HWND hwnd, WindowAppState* state) {
-        if (!state) return;
+        if (!state || state->shuttingDown.load()) return;
         if (FAILED(EnsureDeviceResources(hwnd, state))) {
             ValidateRect(hwnd, nullptr);
             return;
@@ -2463,10 +2459,10 @@ namespace {
         const TopBarLayout bars = GetTopBarLayout(w);
         DrawString(rt, L"RORNO v2.4 PC", state->titleFormat, bars.titleRect, state->textBrush);
         if (bars.navVisible) {
-            DrawNavTile(rt, state, bars.navSearch, L"\u2315", L"\u041f\u043e\u0438\u0441\u043a", state->viewMode == MODE_SEARCH && state->activeField == FIELD_QUERY, state->hoveredNav == 0);
-            DrawNavTile(rt, state, bars.navFeed, L"\u2630", L"\u041b\u0435\u043d\u0442\u0430", state->viewMode == MODE_FAVORITES, state->hoveredNav == 1);
-            DrawNavTile(rt, state, bars.navProfiles, L"\u25c9", L"\u041f\u0440\u043e\u0444\u0438\u043b\u0438", false, state->hoveredNav == 2);
-            DrawNavTile(rt, state, bars.navSettings, L"\u2699", L"\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438", false, state->hoveredNav == 3);
+            DrawNavTile(rt, state, bars.navSearch, NAV_ICON_SEARCH, L"Поиск", state->viewMode == MODE_SEARCH && state->activeField == FIELD_QUERY, state->hoveredNav == 0);
+            DrawNavTile(rt, state, bars.navFeed, NAV_ICON_FEED, L"Лента", state->viewMode == MODE_FAVORITES, state->hoveredNav == 1);
+            DrawNavTile(rt, state, bars.navProfiles, NAV_ICON_PROFILES, L"Профили", false, state->hoveredNav == 2);
+            DrawNavTile(rt, state, bars.navSettings, NAV_ICON_SETTINGS, L"Настройки", false, state->hoveredNav == 3);
         }
         const std::wstring activeName = (!state->profiles.empty() && state->activeProfileIndex < state->profiles.size())
             ? state->profiles[state->activeProfileIndex].name
@@ -2493,25 +2489,23 @@ namespace {
         const float gap = 14.0f;
         const int cols = std::max(1, static_cast<int>((w - marginX * 2.0f + gap) / 280.0f));
         const float cardW = (w - marginX * 2.0f - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols);
-        const float cardH = 240.0f;
-        const float thumbH = 156.0f;
+        const float cardH = 244.0f;
+        const float thumbH = 158.0f;
 
-        // Быстрые чипы тегов / история запросов под шапкой.
         state->tagChips.clear();
         {
             std::vector<std::wstring> tags;
             auto addTag = [&](const std::wstring& t) {
-                if (t.empty()) return;
+                if (t.empty() || tags.size() >= 12) return;
                 for (const auto& e : tags) if (e == t) return;
                 tags.push_back(t);
-            };
+                };
             for (const auto& h : state->config.searchHistory) addTag(Utf8ToWide(h));
             addTag(L"cat"); addTag(L"anime"); addTag(L"landscape"); addTag(L"portrait"); addTag(L"wallpaper");
             float cx = marginX;
             const float chipY = headerH + 8.0f;
             const float chipH = 24.0f;
             for (const auto& t : tags) {
-                if (tags.size() > 12) break;
                 const float cw = std::clamp(static_cast<float>(t.size()) * 8.0f + 22.0f, 46.0f, 150.0f);
                 if (cx + cw > w - marginX) break;
                 TagChip chip;
@@ -2533,7 +2527,7 @@ namespace {
             const bool hov = (state->hoveredChip == static_cast<int>(ci));
             const D2D1_COLOR_F fill = active ? pal.accent
                 : (hov ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, 0.28f)
-                       : D2D1::ColorF(pal.card.r, pal.card.g, pal.card.b, 0.75f));
+                    : D2D1::ColorF(pal.card.r, pal.card.g, pal.card.b, 0.78f));
             ID2D1SolidColorBrush* cb = nullptr;
             if (SUCCEEDED(rt->CreateSolidColorBrush(fill, &cb)) && cb) {
                 rt->FillRoundedRectangle(D2D1::RoundedRect(chip.rect, 12.0f, 12.0f), cb);
@@ -2553,7 +2547,7 @@ namespace {
             DrawString(rt, emptyMsg, state->bodyFormat, D2D1::RectF(marginX, headerH + 24.0f, w - marginX, headerH + 70.0f), state->mutedTextBrush);
         }
 
-        const int currentGen = state->generationId;
+        const int currentGen = state->generationId.load();
         state->visibleCardCount = 0;
         for (size_t i = 0; i < state->items.size(); ++i) {
             state->items[i].lastCardRect = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
@@ -2576,37 +2570,32 @@ namespace {
             state->items[i].lastCardRect = cardRect;
             const float hov = std::clamp(state->items[i].hoverAnim, 0.0f, 1.0f);
             const D2D1_COLOR_F cardFill = D2D1::ColorF(
-                pal.card.r + (pal.accent.r - pal.card.r) * hov * 0.10f,
-                pal.card.g + (pal.accent.g - pal.card.g) * hov * 0.10f,
-                pal.card.b + (pal.accent.b - pal.card.b) * hov * 0.10f, 1.0f);
+                pal.card.r + (pal.accent.r - pal.card.r) * hov * 0.12f,
+                pal.card.g + (pal.accent.g - pal.card.g) * hov * 0.12f,
+                pal.card.b + (pal.accent.b - pal.card.b) * hov * 0.12f, 1.0f);
             ID2D1SolidColorBrush* cardB = nullptr;
             if (SUCCEEDED(rt->CreateSolidColorBrush(cardFill, &cardB)) && cardB) {
-                rt->FillRoundedRectangle(D2D1::RoundedRect(cardRect, 10.0f, 10.0f), cardB);
+                rt->FillRoundedRectangle(D2D1::RoundedRect(cardRect, 12.0f, 12.0f), cardB);
                 cardB->Release();
             }
-            rt->DrawRoundedRectangle(D2D1::RoundedRect(cardRect, 10.0f, 10.0f),
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(cardRect, 12.0f, 12.0f),
                 hov > 0.05f ? state->accentBrush : state->borderBrush, hov > 0.05f ? 1.5f : 1.0f);
 
             const D2D1_RECT_F thumbRect = D2D1::RectF(x + 10.0f, y + 10.0f, x + cardW - 10.0f, y + 10.0f + thumbH);
-            rt->FillRectangle(thumbRect, state->thumbBgBrush);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(thumbRect, 8.0f, 8.0f), state->thumbBgBrush);
 
             if (state->items[i].d2dBitmap) {
                 const float fade = std::clamp(state->items[i].previewFade, 0.0f, 1.0f);
+                rt->PushAxisAlignedClip(thumbRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                DrawFittedBitmap(rt, state->items[i].d2dBitmap, thumbRect);
                 if (fade < 0.999f) {
                     ID2D1SolidColorBrush* fb = nullptr;
-                    if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, fade), &fb)) && fb) {
-                        rt->PushAxisAlignedClip(thumbRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                        DrawFittedBitmap(rt, state->items[i].d2dBitmap, thumbRect);
-                        rt->PopAxisAlignedClip();
+                    if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(pal.thumbBg.r, pal.thumbBg.g, pal.thumbBg.b, 1.0f - fade), &fb)) && fb) {
+                        rt->FillRectangle(thumbRect, fb);
                         fb->Release();
                     }
-                    else {
-                        DrawFittedBitmap(rt, state->items[i].d2dBitmap, thumbRect);
-                    }
                 }
-                else {
-                    DrawFittedBitmap(rt, state->items[i].d2dBitmap, thumbRect);
-                }
+                rt->PopAxisAlignedClip();
             }
             else {
                 const std::wstring ph = state->items[i].previewFailed
@@ -2617,7 +2606,6 @@ namespace {
                     state->mutedTextBrush);
             }
 
-            // Бейдж типа медиа (IMG / GIF / VID / AUD) поверх превью.
             const auto& post = state->items[i].post;
             const wchar_t* badge = L"IMG";
             if (post.isVideo || post.kind() == rorno::native::MediaKind::Video) badge = L"VID";
@@ -2626,20 +2614,20 @@ namespace {
             const D2D1_RECT_F badgeRect = D2D1::RectF(thumbRect.left + 8.0f, thumbRect.top + 8.0f, thumbRect.left + 48.0f, thumbRect.top + 28.0f);
             state->items[i].badgeRect = badgeRect;
             ID2D1SolidColorBrush* bb = nullptr;
-            if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.55f), &bb)) && bb) {
+            if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.62f), &bb)) && bb) {
                 rt->FillRoundedRectangle(D2D1::RoundedRect(badgeRect, 6.0f, 6.0f), bb);
                 bb->Release();
             }
             DrawString(rt, badge, state->smallFormat,
-                D2D1::RectF(badgeRect.left + 8.0f, badgeRect.top + 3.0f, badgeRect.right - 2.0f, badgeRect.bottom - 1.0f), state->textBrush);
+                D2D1::RectF(badgeRect.left + 8.0f, badgeRect.top + 3.0f, badgeRect.right - 2.0f, badgeRect.bottom - 1.0f),
+                D2D1::ColorF(0.96f, 0.97f, 0.99f, 1.0f) ? state->textBrush : state->textBrush);
 
-            // Плавающая кнопка ★ избранного на карточке при наведении.
             if (hov > 0.05f) {
                 const D2D1_RECT_F favRect = D2D1::RectF(thumbRect.right - 38.0f, thumbRect.top + 8.0f, thumbRect.right - 8.0f, thumbRect.top + 38.0f);
                 state->items[i].favBtnRect = favRect;
                 const bool isFav = state->core.isFavorite(post.id);
                 ID2D1SolidColorBrush* fb = nullptr;
-                if (SUCCEEDED(rt->CreateSolidColorBrush(isFav ? pal.accent : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.55f), &fb)) && fb) {
+                if (SUCCEEDED(rt->CreateSolidColorBrush(isFav ? pal.accent : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.62f), &fb)) && fb) {
                     rt->FillRoundedRectangle(D2D1::RoundedRect(favRect, 8.0f, 8.0f), fb);
                     fb->Release();
                 }
@@ -2659,7 +2647,7 @@ namespace {
         DrawString(rt, state->statusText, state->smallFormat, D2D1::RectF(16.0f, h - bottomBarH + 8.0f, w - 260.0f, h - 4.0f), state->mutedTextBrush);
         {
             wchar_t info[96]{};
-            swprintf(info, 96, L"\u0412\u0438\u0434\u0438\u043c\u043e: %d | %.0f FPS", state->visibleCardCount, state->fpsValue);
+            swprintf_s(info, L"Видимо: %d | %.0f FPS", state->visibleCardCount, state->fpsValue);
             DrawString(rt, info, state->smallFormat, D2D1::RectF(w - 250.0f, h - bottomBarH + 8.0f, w - 16.0f, h - 4.0f), state->mutedTextBrush);
         }
 
@@ -2699,11 +2687,11 @@ namespace {
 
             HINSTANCE hInst = cs->hInstance;
 
-            // Иконка окна: из ресурса .rc, иначе из assets/rorno.ico, иначе из assets/rorno.png.
             HICON bigIcon = LoadAppIcon(hInst, GetSystemMetrics(SM_CXICON));
             HICON smallIcon = LoadAppIcon(hInst, GetSystemMetrics(SM_CXSMICON));
             if (bigIcon) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
             if (smallIcon) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
+
             created->prevBtnHwnd = CreateWindowExW(
                 0, L"BUTTON", L"Назад",
                 WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
@@ -2725,7 +2713,7 @@ namespace {
             return 0;
         }
         case WM_TIMER: {
-            if (!state) return 0;
+            if (!state || state->shuttingDown.load()) return 0;
             if (wParam == 1) {
                 const unsigned long long nowTick = GetTickCount64();
                 if (state->lastFrameTick != 0) {
@@ -2735,7 +2723,6 @@ namespace {
                 state->lastFrameTick = nowTick;
 
                 bool needAnim = false;
-                // Плавная прокрутка (экспоненциальное затухание).
                 const float diff = state->targetScrollY - state->scrollY;
                 if (std::fabs(diff) > 0.5f) {
                     state->scrollY += diff * 0.22f;
@@ -2745,18 +2732,19 @@ namespace {
                     state->scrollY = state->targetScrollY;
                     needAnim = true;
                 }
-                // Анимация модального окна и полноэкранного оверлея.
+
                 const float modalTarget = state->settingsOpen ? 1.0f : 0.0f;
                 if (std::fabs(state->modalAnim - modalTarget) > 0.01f) {
                     state->modalAnim += (modalTarget - state->modalAnim) * 0.25f;
                     needAnim = true;
                 }
+
                 const float fsTarget = state->fullscreenOpen ? 1.0f : 0.0f;
                 if (std::fabs(state->fullscreenAnim - fsTarget) > 0.01f) {
                     state->fullscreenAnim += (fsTarget - state->fullscreenAnim) * 0.25f;
                     needAnim = true;
                 }
-                // Плавное появление превью и полноэкранного кадра.
+
                 for (auto& card : state->items) {
                     if (card.d2dBitmap && card.previewFade < 1.0f) {
                         card.previewFade = std::min(1.0f, card.previewFade + 0.12f);
@@ -2768,6 +2756,7 @@ namespace {
                         needAnim = true;
                     }
                 }
+
                 if (state->fullscreenBitmap && state->fullscreenFade < 1.0f) {
                     state->fullscreenFade = std::min(1.0f, state->fullscreenFade + 0.1f);
                     needAnim = true;
@@ -2807,7 +2796,7 @@ namespace {
             return 0;
         }
         case WM_APP_PLAYER_READY: {
-            if (!state) return 0;
+            if (!state || state->shuttingDown.load()) return 0;
             PlayerResultPayload* p = nullptr;
             {
                 std::lock_guard<std::mutex> lock(state->pendingMutex);
@@ -2815,7 +2804,7 @@ namespace {
                 state->pendingPlayer = nullptr;
             }
             if (!p) return 0;
-            if (p->generation == state->fullscreenGeneration && state->fullscreenOpen) {
+            if (p->generation == state->fullscreenGeneration.load() && state->fullscreenOpen) {
                 state->playerLoading = false;
                 if (p->ok) {
                     std::wstring err;
@@ -2845,7 +2834,7 @@ namespace {
             return 0;
         }
         case WM_COMMAND: {
-            if (!state || state->fullscreenOpen || state->settingsOpen) break;
+            if (!state || state->shuttingDown.load() || state->fullscreenOpen || state->settingsOpen) break;
             const int ctrlId = LOWORD(wParam);
             if (ctrlId == IDC_REFRESH_BTN) {
                 SetFocus(hwnd);
@@ -2866,7 +2855,7 @@ namespace {
             break;
         }
         case WM_APP_SEARCH_DONE: {
-            if (!state) return 0;
+            if (!state || state->shuttingDown.load()) return 0;
             SearchResultPayload* payload = nullptr;
             {
                 std::lock_guard<std::mutex> lock(state->pendingMutex);
@@ -2898,7 +2887,7 @@ namespace {
             return 0;
         }
         case WM_APP_PREVIEW_READY: {
-            if (!state) return 0;
+            if (!state || state->shuttingDown.load()) return 0;
             std::vector<PreviewResultPayload*> batch;
             {
                 std::lock_guard<std::mutex> lock(state->pendingMutex);
@@ -2948,7 +2937,7 @@ namespace {
             return 0;
         }
         case WM_APP_FULLSCREEN_READY: {
-            if (!state) return 0;
+            if (!state || state->shuttingDown.load()) return 0;
             FullscreenResultPayload* p = nullptr;
             {
                 std::lock_guard<std::mutex> lock(state->pendingMutex);
@@ -2957,7 +2946,7 @@ namespace {
             }
             if (!p) return 0;
 
-            if (p->generation == state->fullscreenGeneration && state->fullscreenOpen) {
+            if (p->generation == state->fullscreenGeneration.load() && state->fullscreenOpen) {
                 state->fullscreenLoading = false;
                 if (p->ok && p->decoded.width > 0 && p->decoded.height > 0 && !p->decoded.bgraPremultiplied.empty() &&
                     SUCCEEDED(EnsureDeviceResources(hwnd, state)) && state->renderTarget) {
@@ -2995,7 +2984,7 @@ namespace {
             return 0;
         }
         case WM_APP_SAVE_DONE: {
-            if (!state) return 0;
+            if (!state || state->shuttingDown.load()) return 0;
             SaveResultPayload* p = nullptr;
             {
                 std::lock_guard<std::mutex> lock(state->pendingMutex);
@@ -3022,7 +3011,7 @@ namespace {
             return 0;
         }
         case WM_LBUTTONDOWN: {
-            if (!state) break;
+            if (!state || state->shuttingDown.load()) break;
             SetFocus(hwnd);
             RECT rc{};
             GetClientRect(hwnd, &rc);
@@ -3246,13 +3235,7 @@ namespace {
                     ApplyFilterSortAndRebuildCards(hwnd, state);
                     return 0;
                 }
-                if (PointInRect(px, py, bars.navProfiles)) {
-                    OpenSettingsModal(state);
-                    LayoutChildControls(hwnd, state);
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                    return 0;
-                }
-                if (PointInRect(px, py, bars.navSettings)) {
+                if (PointInRect(px, py, bars.navProfiles) || PointInRect(px, py, bars.navSettings)) {
                     OpenSettingsModal(state);
                     LayoutChildControls(hwnd, state);
                     InvalidateRect(hwnd, nullptr, FALSE);
@@ -3330,8 +3313,8 @@ namespace {
                         const std::wstring baseTitle = post.id.empty() ? L"Post" : (L"Post #" + Utf8ToWide(post.id));
                         state->items[i].title = (state->core.isFavorite(post.id) ? L"\u2605 " : L"") + baseTitle;
                         state->statusText = state->core.isFavorite(post.id)
-                            ? L"\u0414\u043e\u0431\u0430\u0432\u043b\u0435\u043d\u043e \u0432 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u043e\u0435: #" + Utf8ToWide(post.id)
-                            : L"\u0423\u0434\u0430\u043b\u0435\u043d\u043e \u0438\u0437 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u043e\u0433\u043e: #" + Utf8ToWide(post.id);
+                            ? L"Добавлено в избранное: #" + Utf8ToWide(post.id)
+                            : L"Удалено из избранного: #" + Utf8ToWide(post.id);
                     }
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
@@ -3348,7 +3331,7 @@ namespace {
             return 0;
         }
         case WM_MOUSEMOVE: {
-            if (!state) break;
+            if (!state || state->shuttingDown.load()) break;
             if (!state->fullscreenOpen && !state->settingsOpen) {
                 if (!state->trackMouse) {
                     TRACKMOUSEEVENT tme{};
@@ -3394,7 +3377,6 @@ namespace {
             const float w = static_cast<float>(std::max<LONG>(1, rc.right - rc.left));
             const float h = static_cast<float>(std::max<LONG>(1, rc.bottom - rc.top));
             const float px = static_cast<float>(static_cast<short>(LOWORD(lParam)));
-            const float py = static_cast<float>(static_cast<short>(HIWORD(lParam)));
             const FullscreenPlayerRects pr = GetFullscreenPlayerRects(w, h);
             if (state->playerDraggingVolume) {
                 const float frac = std::clamp((px - pr.volumeSlider.left) / std::max(1.0f, pr.volumeSlider.right - pr.volumeSlider.left), 0.0f, 1.0f);
@@ -3437,7 +3419,7 @@ namespace {
             break;
         }
         case WM_CHAR: {
-            if (!state || state->fullscreenOpen || state->activeField == FIELD_NONE) break;
+            if (!state || state->shuttingDown.load() || state->fullscreenOpen || state->activeField == FIELD_NONE) break;
             if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) return 0;
             const wchar_t ch = static_cast<wchar_t>(wParam);
             if (ch == L'\r' || ch == L'\n') {
@@ -3487,7 +3469,7 @@ namespace {
             break;
         }
         case WM_KEYDOWN: {
-            if (!state) break;
+            if (!state || state->shuttingDown.load()) break;
             if (wParam == VK_F2) {
                 if (!state->fullscreenOpen) {
                     if (state->settingsOpen) CloseSettingsModal(hwnd, state, false);
@@ -3665,7 +3647,7 @@ namespace {
             break;
         }
         case WM_MOUSEWHEEL: {
-            if (!state) break;
+            if (!state || state->shuttingDown.load()) break;
             if (state->fullscreenOpen && state->playerActive) {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
                 state->playerVolume = std::clamp(state->playerVolume + (delta > 0 ? 0.05f : -0.05f), 0.0f, 1.0f);
@@ -3687,6 +3669,9 @@ namespace {
         case WM_DESTROY: {
             KillTimer(hwnd, 1);
             if (state) {
+                state->shuttingDown.store(true);
+                ++state->generationId;
+                ++state->fullscreenGeneration;
                 StopPlayer(state);
                 PersistConfigNow(hwnd, state, true);
                 if (!state->profiles.empty() && state->activeProfileIndex < state->profiles.size()) {
@@ -3736,7 +3721,6 @@ int WINAPI wWinMain(
     LoadLocalProfilesFromDisk(state.core, state.config, state.profiles, state.activeProfileIndex);
     if (!state.profiles.empty() && state.activeProfileIndex < state.profiles.size()) {
         const LocalProfile& ap = state.profiles[state.activeProfileIndex];
-        // Активный локальный профиль — источник истины для API Key / User ID / тега / чёрного списка.
         if (!ap.apiKey.empty()) state.config.apiKey = WideToUtf8(ap.apiKey);
         if (!ap.userId.empty()) state.config.userId = WideToUtf8(ap.userId);
         if (!ap.defaultQuery.empty()) state.config.lastQuery = WideToUtf8(ap.defaultQuery);
@@ -3814,6 +3798,7 @@ int WINAPI wWinMain(
         DispatchMessageW(&msg);
     }
 
+    state.shuttingDown.store(true);
     ReleaseAll(&state);
     CoUninitialize();
     return static_cast<int>(msg.wParam);
