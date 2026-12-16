@@ -1,4 +1,4 @@
-#include "HotkeysManager.hpp"
+#include "input/HotkeysManager.hpp"
 #include <windows.h>
 
 namespace rorno::v2_4pc::input {

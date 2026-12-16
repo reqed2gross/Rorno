@@ -1,4 +1,4 @@
-#include "AnimationController.hpp"
+#include "animation/AnimationController.hpp"
 
 namespace rorno::v2_4pc::animation {
 

@@ -45,6 +45,7 @@ namespace rorno::native {
         std::string lastQuery = "cat";
         std::string blacklistRaw;
         std::string sortMode = "top"; // "top", "best", "viewed", "newest"
+        std::string theme = "obsidian"; // obsidian, nordic, violet, emerald, paper
         bool allowPhoto = true;
         bool allowGif = true;
         bool allowVideo = true;

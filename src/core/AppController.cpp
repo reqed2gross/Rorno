@@ -1,5 +1,5 @@
-#include "AppController.hpp"
-#include "Rule34ApiClient.hpp"
+#include "core/AppController.hpp"
+#include "network/Rule34ApiClient.hpp"
 
 #include <algorithm>
 #include <cstdlib>

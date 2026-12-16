@@ -6,7 +6,7 @@
 #include <bcrypt.h>
 #include <openssl/evp.h>
 
-#include "MediaCache.hpp"
+#include "cache/MediaCache.hpp"
 
 #include <algorithm>
 #include <array>

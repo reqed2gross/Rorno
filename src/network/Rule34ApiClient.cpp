@@ -2,8 +2,8 @@
 #define NOMINMAX
 #endif
 
-#include "Rule34ApiClient.hpp"
-#include "MediaType.hpp"
+#include "network/Rule34ApiClient.hpp"
+#include "media/MediaType.hpp"
 
 #include <windows.h>
 #include <winhttp.h>

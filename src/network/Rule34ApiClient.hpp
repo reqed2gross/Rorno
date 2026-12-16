@@ -5,7 +5,7 @@
 #include <winhttp.h>
 #include <string>
 #include <vector>
-#include "AppSettings.hpp"
+#include "config/AppSettings.hpp"
 
 namespace rorno::v2_4pc::network {
 

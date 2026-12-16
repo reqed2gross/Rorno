@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -1038,7 +1039,7 @@ namespace rorno::native {
         }
 
         const std::string partPath = targetPath + ".part";
-        std::ofstream ofs(ToWide(partPath), std::ios::binary | std::ios::trunc);
+        std::ofstream ofs(std::filesystem::path(ToWide(partPath)), std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) {
             WinHttpCloseHandle(hReq);
             WinHttpCloseHandle(hConnect);
@@ -1323,7 +1324,7 @@ namespace rorno::native {
         m_favoriteMeta.clear();
 
         const std::string path = favoritesFilePath();
-        std::ifstream ifs(ToWide(path), std::ios::binary);
+        std::ifstream ifs(std::filesystem::path(ToWide(path)), std::ios::binary);
         if (!ifs.is_open()) {
             return true;
         }
@@ -1413,7 +1414,7 @@ namespace rorno::native {
         }
         js << "\n  }\n}\n";
 
-        std::ofstream ofs(ToWide(tmpPath), std::ios::binary | std::ios::trunc);
+        std::ofstream ofs(std::filesystem::path(ToWide(tmpPath)), std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) {
             outError = "Не удалось открыть favorites.json для записи";
             return false;
@@ -1435,7 +1436,7 @@ namespace rorno::native {
         cfg.storageDir = m_storageDir;
 
         const std::string path = settingsFilePath();
-        std::ifstream ifs(ToWide(path), std::ios::binary);
+        std::ifstream ifs(std::filesystem::path(ToWide(path)), std::ios::binary);
         if (!ifs.is_open()) {
             return cfg;
         }
@@ -1460,6 +1461,10 @@ namespace rorno::native {
         const std::string sm = ToLowerCopy(TrimCopy(root.getString("sort_mode", "top")));
         if (sm == "top" || sm == "best" || sm == "viewed" || sm == "newest") {
             cfg.sortMode = sm;
+        }
+        const std::string th = ToLowerCopy(TrimCopy(root.getString("theme", "obsidian")));
+        if (th == "obsidian" || th == "nordic" || th == "violet" || th == "emerald" || th == "paper") {
+            cfg.theme = th;
         }
         cfg.allowPhoto = root.getBool("allow_photo", true);
         cfg.allowGif = root.getBool("allow_gif", true);
@@ -1501,6 +1506,7 @@ namespace rorno::native {
             << "  \"last_query\": \"" << EscapeJsonString(TrimCopy(cfg.lastQuery).empty() ? "cat" : TrimCopy(cfg.lastQuery)) << "\",\n"
             << "  \"blacklist_raw\": \"" << EscapeJsonString(cfg.blacklistRaw) << "\",\n"
             << "  \"sort_mode\": \"" << EscapeJsonString(cfg.sortMode) << "\",\n"
+            << "  \"theme\": \"" << EscapeJsonString(cfg.theme.empty() ? "obsidian" : cfg.theme) << "\",\n"
             << "  \"allow_photo\": " << (cfg.allowPhoto ? "true" : "false") << ",\n"
             << "  \"allow_gif\": " << (cfg.allowGif ? "true" : "false") << ",\n"
             << "  \"allow_video\": " << (cfg.allowVideo ? "true" : "false") << ",\n"
@@ -1520,7 +1526,7 @@ namespace rorno::native {
         }
         js << "]\n}\n";
 
-        std::ofstream ofs(ToWide(tmpPath), std::ios::binary | std::ios::trunc);
+        std::ofstream ofs(std::filesystem::path(ToWide(tmpPath)), std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) {
             outError = "Не удалось открыть settings.json для записи";
             return false;

@@ -1,4 +1,4 @@
-#include "D2DRenderer.hpp"
+#include "platform/D2DRenderer.hpp"
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>

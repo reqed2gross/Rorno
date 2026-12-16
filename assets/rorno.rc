@@ -1,0 +1,7 @@
+#include <windows.h>
+
+// Главная иконка приложения (Проводник, панель задач, Alt+Tab)
+101 ICON "rorno.ico"
+
+// Дополнительный ресурс для LoadImageW / LoadIconW по имени
+1 ICON "rorno.ico"

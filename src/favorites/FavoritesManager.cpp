@@ -1,5 +1,5 @@
 
-#include "FavoritesManager.hpp"
+#include "favorites/FavoritesManager.hpp"
 
 #include <algorithm>
 #include <cstdlib>

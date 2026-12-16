@@ -1,7 +1,7 @@
 #pragma once
 #include <string>
 #include <vector>
-#include "MediaType.hpp"
+#include "media/MediaType.hpp"
 
 namespace rorno::v2_4pc::config {
 

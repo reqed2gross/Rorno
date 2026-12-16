@@ -1,5 +1,5 @@
 
-#include "AppSettings.hpp"
+#include "config/AppSettings.hpp"
 
 #include <cstdlib>
 #include <filesystem>
