@@ -1,23 +1,21 @@
-﻿using CommunityToolkit.Mvvm.ComponentModel;
+﻿using Rorno.Models;
 
 namespace Rorno.Services;
 
-public enum NavigationSection
-{
-    Home = 0,
-    Downloads = 1,
-    Library = 2,
-    Viewer = 3,
-    Settings = 4
-}
-
 public interface INavigationService
 {
-    ObservableObject? CurrentViewModel { get; }
+    void NavigateToHome();
 
-    NavigationSection CurrentSection { get; }
+    void NavigateToLibrary();
 
-    event EventHandler<NavigationSection>? SectionChanged;
+    void NavigateToDownloads();
 
-    Task NavigateToAsync(NavigationSection section, object? parameter = null, CancellationToken cancellationToken = default);
+    void NavigateToViewer(LibraryItem? item = null, IEnumerable<LibraryItem>? playlist = null);
+
+    void NavigateToSettings();
+
+    Task NavigateToAsync(
+        NavigationSection section,
+        object? parameter = null,
+        CancellationToken cancellationToken = default);
 }

@@ -57,12 +57,12 @@
         </Grid.RowDefinitions>
 
         <!-- Верхняя панель -->
-        <DockPanel Grid.Row="0" Margin="0,0,0,12">
+        <DockPanel Grid.Row="0" Margin="0,0,10,10">
             <Button DockPanel.Dock="Left"
                     Style="{StaticResource SecondaryButtonStyle}"
                     Content="Назад"
                     Command="{Binding BackCommand}"
-                    Margin="0,0,14,0" />
+                    Margin="0,0,15,0" Height="30" Width="60" Click="Button_Click" />
 
             <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
                 <TextBlock Text="{Binding Title}"
@@ -111,7 +111,7 @@
 
                 <Border Background="#CC121417"
                         CornerRadius="8"
-                        Padding="16,10"
+                        Padding="15,10"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Bottom"
                         Margin="0,0,0,12">
@@ -157,14 +157,15 @@
                     </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
-                    <DataTemplate DataType="{x:Type models:Media}">
+                    <DataTemplate>
                         <Button Style="{StaticResource SecondaryButtonStyle}"
-                                Content="{Binding FileName}"
-                                Command="{Binding DataContext.SelectMediaCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                CommandParameter="{Binding}"
-                                Margin="6,0,0,0" />
+                Content="{Binding FileName}"
+                Command="{Binding DataContext.SelectMediaCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                CommandParameter="{Binding}"
+                Margin="6,0,0,0" />
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
+
             </ItemsControl>
         </DockPanel>
     </Grid>

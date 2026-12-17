@@ -4,94 +4,62 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Rorno.Models;
+using Rorno.Services;
 
 namespace Rorno.Settings;
 
 public sealed class JsonSettingsService : ISettingsService
 {
-    private static readonly JsonSerializerOptions SerializerOptions = new()
+    private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true
+        WriteIndented = true
     };
 
     private readonly ILogger<JsonSettingsService> _logger;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    public string SettingsFilePath { get; }
 
     public JsonSettingsService(ILogger<JsonSettingsService> logger)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-
-        var appDataDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Rorno");
-
-        SettingsFilePath = Path.Combine(appDataDir, "settings.json");
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        SettingsFilePath = Path.Combine(appData, "Rorno", "settings.json");
     }
-
-    public string SettingsFilePath { get; }
 
     public async Task<AppSettings> LoadAsync(CancellationToken cancellationToken = default)
     {
-        var defaultDownloads = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Downloads",
-            "Rorno");
-
-        if (!File.Exists(SettingsFilePath))
-        {
-            var initial = new AppSettings
-            {
-                DownloadsFolder = defaultDownloads
-            };
-
-            return initial;
-        }
-
+        await _gate.WaitAsync(cancellationToken);
         try
         {
-            await using var stream = new FileStream(
-                SettingsFilePath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                bufferSize: 4096,
-                useAsync: true);
-
-            var loaded = await JsonSerializer.DeserializeAsync<AppSettings>(stream, SerializerOptions, cancellationToken)
-                .ConfigureAwait(false) ?? new AppSettings();
-
-            if (string.IsNullOrWhiteSpace(loaded.DownloadsFolder))
+            if (!File.Exists(SettingsFilePath))
             {
-                loaded.DownloadsFolder = defaultDownloads;
+                return new AppSettings();
             }
 
-            if (loaded.MaxConcurrentDownloads < 1)
+            var json = await File.ReadAllTextAsync(SettingsFilePath, Encoding.UTF8, cancellationToken);
+            var settings = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+
+            if (settings.RequestTimeoutSeconds <= 0)
             {
-                loaded.MaxConcurrentDownloads = 1;
-            }
-            else if (loaded.MaxConcurrentDownloads > 16)
-            {
-                loaded.MaxConcurrentDownloads = 16;
+                settings.RequestTimeoutSeconds = 30;
             }
 
-            if (loaded.RequestTimeoutSeconds < 5)
+            if (settings.MaxConcurrentDownloads <= 0)
             {
-                loaded.RequestTimeoutSeconds = 30;
+                settings.MaxConcurrentDownloads = 3;
             }
 
-            return loaded;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
+            return settings;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Ошибка загрузки настроек из '{SettingsFilePath}'. Используются значения по умолчанию.", SettingsFilePath);
-            return new AppSettings
-            {
-                DownloadsFolder = defaultDownloads
-            };
+            _logger.LogWarning(ex, "Не удалось загрузить настройки из {Path}", SettingsFilePath);
+            return new AppSettings();
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 
@@ -99,6 +67,7 @@ public sealed class JsonSettingsService : ISettingsService
     {
         ArgumentNullException.ThrowIfNull(settings);
 
+        await _gate.WaitAsync(cancellationToken);
         try
         {
             var directory = Path.GetDirectoryName(SettingsFilePath);
@@ -107,54 +76,12 @@ public sealed class JsonSettingsService : ISettingsService
                 Directory.CreateDirectory(directory);
             }
 
-            await using var stream = new FileStream(
-                SettingsFilePath,
-                FileMode.Create,
-                FileAccess.Write,
-                FileShare.None,
-                bufferSize: 4096,
-                useAsync: true);
-
-            await JsonSerializer.SerializeAsync(stream, settings, SerializerOptions, cancellationToken)
-                .ConfigureAwait(false);
-
-            _logger.LogInformation("Настройки сохранены в '{SettingsFilePath}'.", SettingsFilePath);
+            var json = JsonSerializer.Serialize(settings, JsonOptions);
+            await File.WriteAllTextAsync(SettingsFilePath, json, Encoding.UTF8, cancellationToken);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        finally
         {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Ошибка сохранения настроек в '{SettingsFilePath}'.", SettingsFilePath);
-            throw;
-        }
-    }
-
-    public void SetApiKey(AppSettings settings, string? plainTextApiKey)
-    {
-        ArgumentNullException.ThrowIfNull(settings);
-
-        if (string.IsNullOrEmpty(plainTextApiKey))
-        {
-            settings.ProtectedApiKey = string.Empty;
-            return;
-        }
-
-        try
-        {
-            var plainBytes = Encoding.UTF8.GetBytes(plainTextApiKey);
-            var protectedBytes = ProtectedData.Protect(
-                plainBytes,
-                optionalEntropy: null,
-                scope: DataProtectionScope.CurrentUser);
-
-            settings.ProtectedApiKey = Convert.ToBase64String(protectedBytes);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Не удалось зашифровать ключ API через DPAPI.");
-            throw;
+            _gate.Release();
         }
     }
 
@@ -179,8 +106,43 @@ public sealed class JsonSettingsService : ISettingsService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Не удалось расшифровать ключ API через DPAPI.");
+            _logger.LogWarning(ex, "Не удалось расшифровать API-ключ через DPAPI");
             return null;
         }
+    }
+
+    public void SetApiKey(AppSettings settings, string? plainApiKey)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        if (string.IsNullOrEmpty(plainApiKey))
+        {
+            settings.ProtectedApiKey = null;
+            return;
+        }
+
+        var plainBytes = Encoding.UTF8.GetBytes(plainApiKey);
+        var protectedBytes = ProtectedData.Protect(
+            plainBytes,
+            optionalEntropy: null,
+            scope: DataProtectionScope.CurrentUser);
+
+        settings.ProtectedApiKey = Convert.ToBase64String(protectedBytes);
+    }
+
+    public Task<AppSettings> GetSettingsAsync(CancellationToken cancellationToken = default) =>
+        LoadAsync(cancellationToken);
+
+    public async Task<string?> GetApiKeyAsync(CancellationToken cancellationToken = default)
+    {
+        var settings = await LoadAsync(cancellationToken);
+        return DecryptApiKey(settings);
+    }
+
+    public async Task SetApiKeyAsync(string? apiKey, CancellationToken cancellationToken = default)
+    {
+        var settings = await LoadAsync(cancellationToken);
+        SetApiKey(settings, apiKey);
+        await SaveAsync(settings, cancellationToken);
     }
 }

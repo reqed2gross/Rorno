@@ -3,7 +3,6 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             xmlns:models="clr-namespace:Rorno.Models"
              mc:Ignorable="d"
              Background="#121417"
              Foreground="#F3F4F6">
@@ -71,7 +70,8 @@
                 <TextBlock Text="Библиотека"
                            FontSize="24"
                            FontWeight="SemiBold"
-                           Foreground="#FFFFFF" />
+                           Foreground="#FFFFFF"
+                           Margin="0,15,0,0"/>
                 <TextBlock Text="{Binding StatusMessage}"
                            FontSize="12"
                            Foreground="#9CA3AF"
@@ -82,7 +82,9 @@
                     Style="{StaticResource SecondaryButtonStyle}"
                     Content="Обновить"
                     Command="{Binding RefreshCommand}"
-                    VerticalAlignment="Center" />
+                    Margin="15,0,0,0"
+                    FontSize="15" Height="35" Width="100"
+                    FontFamily="Segoe UI" />
         </DockPanel>
 
         <!-- Сообщение об ошибке -->
@@ -93,6 +95,19 @@
                 CornerRadius="8"
                 Padding="12"
                 Margin="0,0,0,12">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="Visibility" Value="Visible" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding ErrorMessage}" Value="{x:Null}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding ErrorMessage}" Value="">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
             <TextBlock Text="{Binding ErrorMessage}"
                        Foreground="#FCA5A5"
                        TextWrapping="Wrap" />
@@ -104,7 +119,8 @@
                 BorderBrush="#262B33"
                 BorderThickness="1"
                 CornerRadius="10"
-                Padding="12">
+                Padding="12"
+                Margin="0,0,0,12">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <ItemsControl ItemsSource="{Binding Items}">
                     <ItemsControl.ItemsPanel>
@@ -113,7 +129,7 @@
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
-                        <DataTemplate DataType="{x:Type models:LibraryItem}">
+                        <DataTemplate>
                             <Border Width="290"
                                     Margin="0,0,16,16"
                                     Background="#121417"
@@ -127,23 +143,23 @@
                                             CornerRadius="6"
                                             Margin="0,0,0,10"
                                             ClipToBounds="True">
-                                        <Image Source="{Binding PreviewPath}"
+                                        <Image Source="{Binding FilePath}"
                                                Stretch="UniformToFill" />
                                     </Border>
 
-                                    <TextBlock Text="{Binding FileName}"
+                                    <TextBlock Text="{Binding Title}"
                                                FontSize="14"
                                                FontWeight="SemiBold"
                                                Foreground="#FFFFFF"
                                                TextTrimming="CharacterEllipsis" />
 
-                                    <TextBlock Text="{Binding PostTitle}"
+                                    <TextBlock Text="{Binding FilePath}"
                                                FontSize="12"
                                                Foreground="#9CA3AF"
                                                Margin="0,4,0,2"
                                                TextTrimming="CharacterEllipsis" />
 
-                                    <TextBlock Text="{Binding MediaKind}"
+                                    <TextBlock Text="{Binding Kind}"
                                                FontSize="11"
                                                Foreground="#6B7280"
                                                Margin="0,0,0,10" />

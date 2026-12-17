@@ -38,8 +38,9 @@ public sealed class ThemeService : IThemeService
             for (int i = merged.Count - 1; i >= 0; i--)
             {
                 var src = merged[i].Source?.OriginalString;
-                if (src is not null && (src.Contains("DarkTheme.xaml", StringComparison.OrdinalIgnoreCase) ||
-                                      src.Contains("LightTheme.xaml", StringComparison.OrdinalIgnoreCase)))
+                if (src is not null &&
+                    (src.Contains("DarkTheme.xaml", StringComparison.OrdinalIgnoreCase) ||
+                     src.Contains("LightTheme.xaml", StringComparison.OrdinalIgnoreCase)))
                 {
                     merged.RemoveAt(i);
                 }

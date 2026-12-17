@@ -1,70 +1,132 @@
-﻿using CommunityToolkit.Mvvm.ComponentModel;
+﻿using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
+using Rorno.Models;
+using Rorno.ViewModels;
 
 namespace Rorno.Services;
 
-public sealed partial class NavigationService : ObservableObject, INavigationService
+public sealed class NavigationService : INavigationService
 {
-    private readonly IServiceProvider _serviceProvider;
-    private readonly ILogger<NavigationService> _logger;
+    private readonly IServiceProvider _services;
 
-    public NavigationService(IServiceProvider serviceProvider, ILogger<NavigationService> logger)
+    public NavigationService(IServiceProvider services)
     {
-        _serviceProvider = serviceProvider ?? throw new ArgumentNullException(nameof(serviceProvider));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _services = services ?? throw new ArgumentNullException(nameof(services));
     }
 
-    [ObservableProperty]
-    private ObservableObject? _currentViewModel;
+    private MainViewModel MainVm => _services.GetRequiredService<MainViewModel>();
 
-    [ObservableProperty]
-    private NavigationSection _currentSection = NavigationSection.Home;
+    public void NavigateToHome()
+    {
+        NotifyNavigatedFrom(MainVm.CurrentViewModel);
+        MainVm.NavigateHome();
+        NotifyNavigatedTo(MainVm.CurrentViewModel);
+    }
 
-    public event EventHandler<NavigationSection>? SectionChanged;
+    public void NavigateToLibrary()
+    {
+        NotifyNavigatedFrom(MainVm.CurrentViewModel);
+        MainVm.NavigateLibrary();
+        NotifyNavigatedTo(MainVm.CurrentViewModel);
+    }
 
-    public Task NavigateToAsync(
+    public void NavigateToDownloads()
+    {
+        NotifyNavigatedFrom(MainVm.CurrentViewModel);
+        MainVm.NavigateDownloads();
+        NotifyNavigatedTo(MainVm.CurrentViewModel);
+    }
+
+    public void NavigateToViewer(LibraryItem? item = null, IEnumerable<LibraryItem>? playlist = null)
+    {
+        NotifyNavigatedFrom(MainVm.CurrentViewModel);
+        if (item is not null)
+        {
+            MainVm.OpenInViewer(item, playlist);
+        }
+        else
+        {
+            MainVm.NavigateViewer();
+        }
+
+        NotifyNavigatedTo(MainVm.CurrentViewModel, item);
+    }
+
+    public void NavigateToSettings()
+    {
+        NotifyNavigatedFrom(MainVm.CurrentViewModel);
+        MainVm.NavigateSettings();
+        NotifyNavigatedTo(MainVm.CurrentViewModel);
+    }
+
+    public async Task NavigateToAsync(
         NavigationSection section,
         object? parameter = null,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var viewModelType = ResolveViewModelType(section);
-        var viewModel = _serviceProvider.GetService(viewModelType) as ObservableObject
-            ?? (_serviceProvider.GetRequiredService(viewModelType) as ObservableObject);
+        NotifyNavigatedFrom(MainVm.CurrentViewModel);
 
-        CurrentSection = section;
-        CurrentViewModel = viewModel;
-
-        if (viewModel is INavigationAware navigationAware)
+        switch (section)
         {
-            return navigationAware.OnNavigatedToAsync(parameter, cancellationToken);
+            case NavigationSection.Home:
+                MainVm.NavigateHome();
+                break;
+            case NavigationSection.Library:
+                MainVm.NavigateLibrary();
+                break;
+            case NavigationSection.Downloads:
+                MainVm.NavigateDownloads();
+                break;
+            case NavigationSection.Viewer:
+                if (parameter is LibraryItem item)
+                {
+                    MainVm.OpenInViewer(item);
+                }
+                else
+                {
+                    MainVm.NavigateViewer();
+                }
+
+                break;
+            case NavigationSection.Settings:
+                MainVm.NavigateSettings();
+                break;
+            default:
+                MainVm.NavigateHome();
+                break;
         }
 
-        SectionChanged?.Invoke(this, section);
-        _logger.LogDebug("Выполнен переход в раздел {Section} ({ViewModelType}).", section, viewModelType.Name);
+        var aware = MainVm.CurrentViewModel as INavigationAware
+            ?? (MainVm.CurrentViewModel as FrameworkElement)?.DataContext as INavigationAware;
 
-        return Task.CompletedTask;
+        if (aware is not null)
+        {
+            aware.OnNavigatedTo(parameter);
+            await aware.OnNavigatedToAsync(parameter, cancellationToken);
+        }
     }
 
-    private static Type ResolveViewModelType(NavigationSection section) => section switch
+    private static void NotifyNavigatedTo(object? target, object? parameter = null)
     {
-        NavigationSection.Home => Type.GetType("Rorno.ViewModels.HomeViewModel, Rorno")
-            ?? throw new InvalidOperationException("Не найден тип Rorno.ViewModels.HomeViewModel."),
-        NavigationSection.Downloads => Type.GetType("Rorno.ViewModels.DownloadsViewModel, Rorno")
-            ?? throw new InvalidOperationException("Не найден тип Rorno.ViewModels.DownloadsViewModel."),
-        NavigationSection.Library => Type.GetType("Rorno.ViewModels.LibraryViewModel, Rorno")
-            ?? throw new InvalidOperationException("Не найден тип Rorno.ViewModels.LibraryViewModel."),
-        NavigationSection.Viewer => Type.GetType("Rorno.ViewModels.ViewerViewModel, Rorno")
-            ?? throw new InvalidOperationException("Не найден тип Rorno.ViewModels.ViewerViewModel."),
-        NavigationSection.Settings => Type.GetType("Rorno.ViewModels.SettingsViewModel, Rorno")
-            ?? throw new InvalidOperationException("Не найден тип Rorno.ViewModels.SettingsViewModel."),
-        _ => throw new ArgumentOutOfRangeException(nameof(section), section, "Неизвестный раздел навигации.")
-    };
-}
+        var aware = target as INavigationAware
+            ?? (target as FrameworkElement)?.DataContext as INavigationAware;
 
-public interface INavigationAware
-{
-    Task OnNavigatedToAsync(object? parameter, CancellationToken cancellationToken = default);
+        if (aware is null)
+        {
+            return;
+        }
+
+        aware.OnNavigatedTo(parameter);
+        _ = aware.OnNavigatedToAsync(parameter);
+    }
+
+    private static void NotifyNavigatedFrom(object? target)
+    {
+        var aware = target as INavigationAware
+            ?? (target as FrameworkElement)?.DataContext as INavigationAware;
+
+        aware?.OnNavigatedFrom();
+    }
 }

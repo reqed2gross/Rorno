@@ -7,12 +7,15 @@ public interface IDownloadService
 {
     ReadOnlyObservableCollection<DownloadTask> Tasks { get; }
 
-    event EventHandler<DownloadTask>? TaskCompleted;
+    event Action<DownloadTask>? TaskCompleted;
 
-    Task<DownloadTask> EnqueueAsync(
-        Post post,
-        Media media,
-        CancellationToken cancellationToken = default);
+    Task InitializeAsync(CancellationToken cancellationToken = default);
+
+    Task LoadHistoryAsync(CancellationToken cancellationToken = default);
+
+    Task<DownloadTask> EnqueueAsync(Media media, CancellationToken cancellationToken = default);
+
+    Task<DownloadTask> EnqueueAsync(Post post, Media media, CancellationToken cancellationToken = default);
 
     Task CancelTaskAsync(string taskId, CancellationToken cancellationToken = default);
 
@@ -20,5 +23,5 @@ public interface IDownloadService
 
     Task ClearCompletedAsync(CancellationToken cancellationToken = default);
 
-    Task LoadHistoryAsync(CancellationToken cancellationToken = default);
+    Task RefreshFromDatabaseAsync(CancellationToken cancellationToken = default);
 }

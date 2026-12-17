@@ -3,237 +3,166 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             xmlns:models="clr-namespace:Rorno.Models"
              mc:Ignorable="d"
              Background="#121417"
              Foreground="#F3F4F6">
     <UserControl.Resources>
-        <Style x:Key="ActionButtonStyle" TargetType="Button">
-            <Setter Property="Background" Value="#2563EB" />
-            <Setter Property="Foreground" Value="#FFFFFF" />
-            <Setter Property="Padding" Value="12,6" />
-            <Setter Property="FontSize" Value="13" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border Background="{TemplateBinding Background}"
-                                CornerRadius="6"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center"
-                                              VerticalAlignment="Center" />
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter Property="Background" Value="#1D4ED8" />
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Opacity" Value="0.5" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="SecondaryButtonStyle" TargetType="Button" BasedOn="{StaticResource ActionButtonStyle}">
-            <Setter Property="Background" Value="#242933" />
-            <Setter Property="Foreground" Value="#E5E7EB" />
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="#2E3542" />
-                </Trigger>
-            </Style.Triggers>
-        </Style>
+        <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
     </UserControl.Resources>
 
-    <Grid Margin="24">
+    <Grid Margin="20">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- Заголовок и статус -->
-        <DockPanel Grid.Row="0" Margin="0,0,0,16">
-            <StackPanel DockPanel.Dock="Left">
-                <TextBlock Text="Лента публикаций"
-                           FontSize="24"
-                           FontWeight="SemiBold"
-                           Foreground="#FFFFFF" />
-                <TextBlock Text="{Binding StatusMessage}"
-                           FontSize="12"
-                           Foreground="#9CA3AF"
-                           Margin="0,4,0,0" />
-            </StackPanel>
+        <!-- Заголовок и обновление -->
+        <Grid Grid.Row="0" Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
 
-            <Button DockPanel.Dock="Right"
-                    Style="{StaticResource SecondaryButtonStyle}"
+            <TextBlock Text="Лента публикаций"
+                       FontSize="24"
+                       FontWeight="SemiBold"
+                       VerticalAlignment="Center" />
+
+            <Button Grid.Column="1"
                     Content="Обновить"
                     Command="{Binding RefreshCommand}"
-                    VerticalAlignment="Center" />
-        </DockPanel>
+                    Padding="14,6" />
+        </Grid>
 
-        <!-- Панель поиска и фильтров -->
+        <!-- Панель поиска и фильтра -->
         <Border Grid.Row="1"
-                Background="#181B20"
-                BorderBrush="#262B33"
-                BorderThickness="1"
+                Background="#1B1F24"
                 CornerRadius="8"
                 Padding="12"
-                Margin="0,0,0,16">
+                Margin="0,0,0,12">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="180" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
                 <TextBox Grid.Column="0"
                          Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
-                         Background="#121417"
-                         Foreground="#F3F4F6"
-                         CaretBrush="#FFFFFF"
-                         BorderBrush="#2E3542"
-                         BorderThickness="1"
-                         Padding="10,7"
-                         FontSize="13"
                          VerticalContentAlignment="Center"
-                         Margin="0,0,10,0">
-                    <TextBox.InputBindings>
-                        <KeyBinding Key="Return" Command="{Binding SearchCommand}" />
-                    </TextBox.InputBindings>
-                </TextBox>
+                         Padding="8,5"
+                         Margin="0,0,10,0" />
 
                 <ComboBox Grid.Column="1"
-                          SelectedValue="{Binding SelectedMediaKind}"
-                          Width="150"
-                          Margin="0,0,10,0"
-                          VerticalContentAlignment="Center">
-                    <ComboBoxItem Content="Все типы" Tag="{x:Null}" />
-                    <ComboBoxItem Content="Изображения" Tag="{x:Static models:MediaKind.Image}" />
-                    <ComboBoxItem Content="GIF" Tag="{x:Static models:MediaKind.Gif}" />
-                    <ComboBoxItem Content="Видео" Tag="{x:Static models:MediaKind.Video}" />
-                </ComboBox>
+                          ItemsSource="{Binding MediaKindFilters}"
+                          SelectedItem="{Binding SelectedMediaKind}"
+                          VerticalContentAlignment="Center"
+                          Padding="8,5"
+                          Margin="0,0,10,0" />
 
                 <Button Grid.Column="2"
-                        Style="{StaticResource ActionButtonStyle}"
                         Content="Найти"
                         Command="{Binding SearchCommand}"
+                        Padding="14,6"
                         Margin="0,0,8,0" />
 
                 <Button Grid.Column="3"
-                        Style="{StaticResource SecondaryButtonStyle}"
                         Content="Сброс"
-                        Command="{Binding ResetFiltersCommand}" />
+                        Command="{Binding ResetFiltersCommand}"
+                        Padding="14,6" />
             </Grid>
         </Border>
 
-        <!-- Список публикаций -->
-        <Grid Grid.Row="2">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
-                <ItemsControl ItemsSource="{Binding Posts}">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <WrapPanel Orientation="Horizontal" />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate DataType="{x:Type models:Post}">
-                            <Border Width="280"
-                                    Margin="0,0,16,16"
-                                    Background="#181B20"
-                                    BorderBrush="#262B33"
-                                    BorderThickness="1"
-                                    CornerRadius="10"
-                                    Padding="12">
-                                <StackPanel>
-                                    <Border Height="160"
-                                            Background="#121417"
-                                            CornerRadius="6"
-                                            Margin="0,0,0,10"
-                                            ClipToBounds="True">
-                                        <Image Source="{Binding PreviewUrl}"
-                                               Stretch="UniformToFill" />
-                                    </Border>
+        <!-- Сообщение об ошибке / статусе -->
+        <StackPanel Grid.Row="2" Margin="0,0,0,10">
+            <Border Background="#3B1619"
+                    BorderBrush="#991B1B"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="10,8"
+                    Margin="0,0,0,6">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Visibility" Value="Visible" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding ErrorMessage}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding ErrorMessage}" Value="">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <TextBlock Text="{Binding ErrorMessage}"
+                           Foreground="#FCA5A5"
+                           TextWrapping="Wrap" />
+            </Border>
 
-                                    <TextBlock Text="{Binding Title}"
-                                               FontSize="15"
-                                               FontWeight="SemiBold"
-                                               Foreground="#FFFFFF"
-                                               TextTrimming="CharacterEllipsis"
-                                               MaxHeight="40"
-                                               TextWrapping="Wrap" />
+            <TextBlock Text="{Binding StatusMessage}"
+                       Foreground="#9CA3AF"
+                       FontSize="12" />
+        </StackPanel>
 
-                                    <TextBlock Text="{Binding SourceName}"
-                                               FontSize="12"
-                                               Foreground="#9CA3AF"
-                                               Margin="0,4,0,12"
-                                               TextTrimming="CharacterEllipsis" />
+        <!-- Список постов и индикатор загрузки -->
+        <Grid Grid.Row="3">
+            <ListBox ItemsSource="{Binding Posts}"
+                     SelectedItem="{Binding SelectedPost}"
+                     Background="Transparent"
+                     BorderThickness="0"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Border Background="#1B1F24"
+                                CornerRadius="8"
+                                Padding="14"
+                                Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="{Binding Title}"
+                                           FontSize="16"
+                                           FontWeight="SemiBold"
+                                           TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Summary}"
+                                           Foreground="#D1D5DB"
+                                           TextWrapping="Wrap"
+                                           Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
 
-                                    <StackPanel Orientation="Horizontal"
-                                                HorizontalAlignment="Right">
-                                        <Button Style="{StaticResource SecondaryButtonStyle}"
-                                                Content="Открыть"
-                                                Command="{Binding DataContext.OpenPostCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                CommandParameter="{Binding}"
-                                                Margin="0,0,8,0" />
-                                        <Button Style="{StaticResource ActionButtonStyle}"
-                                                Content="Скачать"
-                                                Command="{Binding DataContext.DownloadPostMediaCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                CommandParameter="{Binding}" />
-                                    </StackPanel>
-                                </StackPanel>
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </ScrollViewer>
-
-            <!-- Индикатор загрузки -->
             <Border Background="#99121417"
-                    CornerRadius="8"
-                    Visibility="{Binding IsLoading, Converter={x:Null}}">
+                    Visibility="{Binding IsLoading, Converter={StaticResource BooleanToVisibilityConverter}}">
                 <ProgressBar IsIndeterminate="True"
                              Width="220"
                              Height="6"
                              HorizontalAlignment="Center"
                              VerticalAlignment="Center" />
             </Border>
-
-            <!-- Сообщение об ошибке -->
-            <Border Background="#33EF4444"
-                    BorderBrush="#EF4444"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Padding="12"
-                    VerticalAlignment="Top"
-                    HorizontalAlignment="Stretch">
-                <TextBlock Text="{Binding ErrorMessage}"
-                           Foreground="#FCA5A5"
-                           TextWrapping="Wrap" />
-            </Border>
         </Grid>
 
         <!-- Пагинация -->
-        <StackPanel Grid.Row="3"
+        <StackPanel Grid.Row="4"
                     Orientation="Horizontal"
                     HorizontalAlignment="Center"
-                    Margin="0,12,0,0">
-            <Button Style="{StaticResource SecondaryButtonStyle}"
-                    Content="Назад"
-                    Command="{Binding PreviousPageCommand}" />
-            <TextBlock Text="{Binding CurrentPage, StringFormat='Страница {0}'}"
+                    Margin="0,14,0,0">
+            <Button Content="Назад"
+                    Command="{Binding PreviousPageCommand}"
+                    Padding="14,6"
+                    Margin="0,0,12,0" />
+
+            <TextBlock Text="{Binding CurrentPage, StringFormat='Стр. {0}'}"
                        VerticalAlignment="Center"
-                       Margin="16,0"
-                       FontSize="13"
-                       Foreground="#E5E7EB" />
-            <Button Style="{StaticResource SecondaryButtonStyle}"
-                    Content="Далее"
-                    Command="{Binding NextPageCommand}" />
+                       Margin="0,0,12,0" />
+
+            <Button Content="Далее"
+                    Command="{Binding NextPageCommand}"
+                    Padding="14,6" />
         </StackPanel>
     </Grid>
 </UserControl>

@@ -17,28 +17,42 @@ public sealed class SettingsService : ISettingsService
     private readonly ILogger<SettingsService> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    public string SettingsFilePath { get; }
+
     public SettingsService(ILogger<SettingsService> logger)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        SettingsFilePath = GetSettingsFilePath();
     }
 
-    public async Task<AppSettings> GetSettingsAsync(CancellationToken cancellationToken = default)
+    public async Task<AppSettings> LoadAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            var settingsPath = GetSettingsFilePath();
-            if (!File.Exists(settingsPath))
+            if (!File.Exists(SettingsFilePath))
             {
                 return new AppSettings();
             }
 
-            var json = await File.ReadAllTextAsync(settingsPath, Encoding.UTF8, cancellationToken);
-            return JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+            var json = await File.ReadAllTextAsync(SettingsFilePath, Encoding.UTF8, cancellationToken);
+            var settings = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+
+            if (settings.RequestTimeoutSeconds <= 0)
+            {
+                settings.RequestTimeoutSeconds = 30;
+            }
+
+            if (settings.MaxConcurrentDownloads <= 0)
+            {
+                settings.MaxConcurrentDownloads = 3;
+            }
+
+            return settings;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Не удалось загрузить настройки, возвращены значения по умолчанию");
+            _logger.LogWarning(ex, "Не удалось загрузить настройки из {Path}, возвращены значения по умолчанию", SettingsFilePath);
             return new AppSettings();
         }
         finally
@@ -47,22 +61,21 @@ public sealed class SettingsService : ISettingsService
         }
     }
 
-    public async Task SaveSettingsAsync(AppSettings settings, CancellationToken cancellationToken = default)
+    public async Task SaveAsync(AppSettings settings, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            var settingsPath = GetSettingsFilePath();
-            var directory = Path.GetDirectoryName(settingsPath);
+            var directory = Path.GetDirectoryName(SettingsFilePath);
             if (!string.IsNullOrWhiteSpace(directory))
             {
                 Directory.CreateDirectory(directory);
             }
 
             var json = JsonSerializer.Serialize(settings, JsonOptions);
-            await File.WriteAllTextAsync(settingsPath, json, Encoding.UTF8, cancellationToken);
+            await File.WriteAllTextAsync(SettingsFilePath, json, Encoding.UTF8, cancellationToken);
         }
         finally
         {
@@ -70,25 +83,44 @@ public sealed class SettingsService : ISettingsService
         }
     }
 
-    public async Task<string?> GetApiKeyAsync(CancellationToken cancellationToken = default)
+    public string? DecryptApiKey(AppSettings settings)
     {
-        await _gate.WaitAsync(cancellationToken);
+        ArgumentNullException.ThrowIfNull(settings);
+
+        if (!string.IsNullOrWhiteSpace(settings.ProtectedApiKey))
+        {
+            try
+            {
+                var protectedBytes = Convert.FromBase64String(settings.ProtectedApiKey);
+                var plainBytes = ProtectedData.Unprotect(
+                    protectedBytes,
+                    optionalEntropy: null,
+                    scope: DataProtectionScope.CurrentUser);
+
+                return Encoding.UTF8.GetString(plainBytes);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Не удалось расшифровать ProtectedApiKey через DPAPI");
+            }
+        }
+
+        var keyFilePath = GetApiKeyFilePath();
+        if (!File.Exists(keyFilePath))
+        {
+            return null;
+        }
+
         try
         {
-            var keyFilePath = GetApiKeyFilePath();
-            if (!File.Exists(keyFilePath))
-            {
-                return null;
-            }
-
-            var protectedBytes = await File.ReadAllBytesAsync(keyFilePath, cancellationToken);
-            if (protectedBytes.Length == 0)
+            var fileProtectedBytes = File.ReadAllBytes(keyFilePath);
+            if (fileProtectedBytes.Length == 0)
             {
                 return null;
             }
 
             var plainBytes = ProtectedData.Unprotect(
-                protectedBytes,
+                fileProtectedBytes,
                 optionalEntropy: null,
                 scope: DataProtectionScope.CurrentUser);
 
@@ -96,8 +128,43 @@ public sealed class SettingsService : ISettingsService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Не удалось расшифровать API-ключ");
+            _logger.LogWarning(ex, "Не удалось расшифровать API-ключ из {KeyFilePath}", keyFilePath);
             return null;
+        }
+    }
+
+    public void SetApiKey(AppSettings settings, string? plainApiKey)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        if (string.IsNullOrEmpty(plainApiKey))
+        {
+            settings.ProtectedApiKey = null;
+            return;
+        }
+
+        var plainBytes = Encoding.UTF8.GetBytes(plainApiKey);
+        var protectedBytes = ProtectedData.Protect(
+            plainBytes,
+            optionalEntropy: null,
+            scope: DataProtectionScope.CurrentUser);
+
+        settings.ProtectedApiKey = Convert.ToBase64String(protectedBytes);
+    }
+
+    public Task<AppSettings> GetSettingsAsync(CancellationToken cancellationToken = default) =>
+        LoadAsync(cancellationToken);
+
+    public Task SaveSettingsAsync(AppSettings settings, CancellationToken cancellationToken = default) =>
+        SaveAsync(settings, cancellationToken);
+
+    public async Task<string?> GetApiKeyAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var settings = await LoadInternalUnlockedAsync(cancellationToken);
+            return DecryptApiKey(settings);
         }
         finally
         {
@@ -110,34 +177,59 @@ public sealed class SettingsService : ISettingsService
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            var keyFilePath = GetApiKeyFilePath();
-            var directory = Path.GetDirectoryName(keyFilePath);
+            var settings = await LoadInternalUnlockedAsync(cancellationToken);
+            SetApiKey(settings, apiKey);
+
+            var directory = Path.GetDirectoryName(SettingsFilePath);
             if (!string.IsNullOrWhiteSpace(directory))
             {
                 Directory.CreateDirectory(directory);
             }
 
+            var json = JsonSerializer.Serialize(settings, JsonOptions);
+            await File.WriteAllTextAsync(SettingsFilePath, json, Encoding.UTF8, cancellationToken);
+
+            var keyFilePath = GetApiKeyFilePath();
             if (string.IsNullOrEmpty(apiKey))
             {
                 if (File.Exists(keyFilePath))
                 {
                     File.Delete(keyFilePath);
                 }
-
-                return;
             }
+            else
+            {
+                var plainBytes = Encoding.UTF8.GetBytes(apiKey);
+                var protectedBytes = ProtectedData.Protect(
+                    plainBytes,
+                    optionalEntropy: null,
+                    scope: DataProtectionScope.CurrentUser);
 
-            var plainBytes = Encoding.UTF8.GetBytes(apiKey);
-            var protectedBytes = ProtectedData.Protect(
-                plainBytes,
-                optionalEntropy: null,
-                scope: DataProtectionScope.CurrentUser);
-
-            await File.WriteAllBytesAsync(keyFilePath, protectedBytes, cancellationToken);
+                await File.WriteAllBytesAsync(keyFilePath, protectedBytes, cancellationToken);
+            }
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    private async Task<AppSettings> LoadInternalUnlockedAsync(CancellationToken cancellationToken)
+    {
+        if (!File.Exists(SettingsFilePath))
+        {
+            return new AppSettings();
+        }
+
+        try
+        {
+            var json = await File.ReadAllTextAsync(SettingsFilePath, Encoding.UTF8, cancellationToken);
+            return JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Не удалось прочитать настройки при обновлении API-ключа");
+            return new AppSettings();
         }
     }
 

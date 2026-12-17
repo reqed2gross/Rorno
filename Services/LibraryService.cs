@@ -1,152 +1,147 @@
-﻿using System.Collections.ObjectModel;
-using System.IO;
+﻿using System.IO;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Rorno.Data;
+using Rorno.Helpers;
 using Rorno.Models;
 
 namespace Rorno.Services;
 
-public sealed class LibraryService : ILibraryService
+public sealed class LibraryService
 {
-    private readonly IDbContextFactory<RornoDbContext> _dbContextFactory;
+    private readonly RornoDbContext _dbContext;
     private readonly ILogger<LibraryService> _logger;
-    private readonly ObservableCollection<LibraryItem> _items = [];
 
-    public LibraryService(
-        IDbContextFactory<RornoDbContext> dbContextFactory,
-        ILogger<LibraryService> logger)
+    public LibraryService(RornoDbContext dbContext, ILogger<LibraryService> logger)
     {
-        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
+        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        Items = new ReadOnlyObservableCollection<LibraryItem>(_items);
     }
 
-    public ReadOnlyObservableCollection<LibraryItem> Items { get; }
-
-    public async Task LoadAsync(CancellationToken cancellationToken = default)
-    {
-        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var items = await db.LibraryItems
-            .OrderByDescending(x => x.AddedAt)
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        _items.Clear();
-        foreach (var item in items)
-        {
-            _items.Add(item);
-        }
-
-        _logger.LogInformation("Загружено элементов библиотеки: {Count}.", _items.Count);
-    }
-
-    public async Task<LibraryItem> AddOrUpdateAsync(
-        DownloadTask completedTask,
-        Post? post = null,
+    public async Task<List<LibraryItem>> GetItemsAsync(
+        MediaKind? kindFilter = null,
+        string? searchQuery = null,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(completedTask);
+        var query = _dbContext.LibraryItems.AsQueryable();
 
-        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        if (kindFilter.HasValue)
+        {
+            query = query.Where(i => i.Kind == kindFilter.Value);
+        }
 
-        var existing = await db.LibraryItems
-            .FirstOrDefaultAsync(x => x.FilePath == completedTask.TargetFilePath, cancellationToken)
-            .ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(searchQuery))
+        {
+            var term = searchQuery.Trim().ToLowerInvariant();
+            query = query.Where(i =>
+                i.Title.ToLower().Contains(term) ||
+                i.FileName.ToLower().Contains(term) ||
+                i.SourceName.ToLower().Contains(term));
+        }
 
-        long actualSize = completedTask.DownloadedBytes > 0
-            ? completedTask.DownloadedBytes
-            : (File.Exists(completedTask.TargetFilePath) ? new FileInfo(completedTask.TargetFilePath).Length : 0);
+        return await query
+            .OrderByDescending(i => i.AddedAt)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<LibraryItem> AddFromDownloadAsync(
+        DownloadTask task,
+        string? postTitle = null,
+        string? sourceName = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+
+        var filePath = task.TargetFilePath;
+        var fileSize = File.Exists(filePath)
+            ? new FileInfo(filePath).Length
+            : task.DownloadedBytes;
+
+        var resolvedKind = task.MediaKind != default
+            ? task.MediaKind
+            : MediaTypeHelper.DetectFromPathOrUrl(filePath);
+
+        var existing = await _dbContext.LibraryItems
+            .FirstOrDefaultAsync(i => i.FilePath == filePath, cancellationToken);
 
         if (existing is not null)
         {
-            existing.PostId = !string.IsNullOrWhiteSpace(post?.Id) ? post.Id : existing.PostId;
-            existing.PostTitle = !string.IsNullOrWhiteSpace(post?.Title) ? post.Title : existing.PostTitle;
-            existing.FileName = completedTask.FileName;
-            existing.MediaKind = completedTask.MediaKind;
-            existing.FileSizeBytes = actualSize;
+            existing.FileSizeBytes = fileSize;
             existing.AddedAt = DateTimeOffset.UtcNow;
-            existing.SourceName = !string.IsNullOrWhiteSpace(post?.SourceName) ? post.SourceName : existing.SourceName;
-
-            if (string.IsNullOrWhiteSpace(existing.PreviewPath) && completedTask.MediaKind != MediaKind.Video)
-            {
-                existing.PreviewPath = completedTask.TargetFilePath;
-            }
-
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-
-            var currentIndex = _items.IndexOf(_items.FirstOrDefault(x => x.Id == existing.Id)!);
-            if (currentIndex >= 0)
-            {
-                _items.RemoveAt(currentIndex);
-            }
-
-            _items.Insert(0, existing);
-            _logger.LogInformation("Обновлён элемент библиотеки: {FileName} ({Id}).", existing.FileName, existing.Id);
+            await _dbContext.SaveChangesAsync(cancellationToken);
             return existing;
         }
 
-        var previewPath = completedTask.MediaKind == MediaKind.Video
-            ? (post?.MediaItems.FirstOrDefault(m => m.Id == completedTask.MediaId)?.PreviewUrl ?? string.Empty)
-            : completedTask.TargetFilePath;
-
-        var newItem = new LibraryItem
+        var item = new LibraryItem
         {
-            PostId = completedTask.PostId,
-            PostTitle = post?.Title ?? string.Empty,
-            FileName = completedTask.FileName,
-            FilePath = completedTask.TargetFilePath,
-            PreviewPath = previewPath,
-            MediaKind = completedTask.MediaKind,
-            FileSizeBytes = actualSize,
+            PostId = task.PostId,
+            MediaId = task.MediaId,
+            Title = string.IsNullOrWhiteSpace(postTitle)
+                ? Path.GetFileNameWithoutExtension(filePath)
+                : postTitle,
+            PostTitle = string.IsNullOrWhiteSpace(postTitle)
+                ? Path.GetFileNameWithoutExtension(filePath)
+                : postTitle,
+            FileName = Path.GetFileName(filePath),
+            FilePath = filePath,
+            LocalPath = filePath,
+            PreviewPath = resolvedKind == MediaKind.Image ? filePath : task.TargetFilePath,
+            Kind = resolvedKind,
+            MediaKind = resolvedKind,
+            FileSizeBytes = fileSize,
             AddedAt = DateTimeOffset.UtcNow,
-            SourceName = post?.SourceName ?? string.Empty
+            SourceName = sourceName ?? "Rorno"
         };
 
-        db.LibraryItems.Add(newItem);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await _dbContext.LibraryItems.AddAsync(item, cancellationToken);
+        await _dbContext.SaveChangesAsync(cancellationToken);
 
-        _items.Insert(0, newItem);
-        _logger.LogInformation("Добавлен новый элемент в библиотеку: {FileName} ({Id}).", newItem.FileName, newItem.Id);
-        return newItem;
+        return item;
     }
 
-    public async Task RemoveAsync(string itemId, bool deletePhysicalFile = false, CancellationToken cancellationToken = default)
+    public async Task DeleteItemAsync(
+        string itemId,
+        bool deleteFileFromDisk = false,
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(itemId))
         {
             return;
         }
 
-        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var entity = await db.LibraryItems.FindAsync([itemId], cancellationToken).ConfigureAwait(false);
-        if (entity is null)
+        var parsedId = int.TryParse(itemId, out var numericId) ? numericId : -1;
+
+        var item = await _dbContext.LibraryItems
+            .FirstOrDefaultAsync(
+                i => (parsedId >= 0 && i.Id == parsedId) || i.MediaId == itemId,
+                cancellationToken);
+
+        if (item is null)
         {
             return;
         }
 
-        if (deletePhysicalFile && !string.IsNullOrWhiteSpace(entity.FilePath) && File.Exists(entity.FilePath))
+        if (deleteFileFromDisk && !string.IsNullOrWhiteSpace(item.FilePath) && File.Exists(item.FilePath))
         {
             try
             {
-                File.Delete(entity.FilePath);
-                _logger.LogInformation("Удалён файл с диска: {FilePath}.", entity.FilePath);
+                File.Delete(item.FilePath);
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Не удалось удалить файл с диска: {FilePath}.", entity.FilePath);
+                _logger.LogWarning(ex, "Не удалось удалить файл с диска: {FilePath}", item.FilePath);
             }
         }
 
-        db.LibraryItems.Remove(entity);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        _dbContext.LibraryItems.Remove(item);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+    }
 
-        var uiItem = _items.FirstOrDefault(x => x.Id == itemId);
-        if (uiItem is not null)
-        {
-            _items.Remove(uiItem);
-        }
-
-        _logger.LogInformation("Удалён элемент библиотеки: {ItemId}.", itemId);
+    public async Task DeleteItemByIdAsync(
+        int id,
+        bool deleteFileFromDisk = false,
+        CancellationToken cancellationToken = default)
+    {
+        await DeleteItemAsync(id.ToString(), deleteFileFromDisk, cancellationToken);
     }
 }

@@ -1,61 +1,76 @@
-﻿using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-using Microsoft.Extensions.Logging;
-using Rorno.Services;
+﻿
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Rorno.ViewModels;
 
-public sealed partial class MainViewModel : ObservableObject
+public class MainViewModel : INotifyPropertyChanged
 {
-    private readonly INavigationService _navigationService;
-    private readonly ILogger<MainViewModel> _logger;
+    private readonly IServiceProvider _services;
+    private object? _currentViewModel;
 
-    public MainViewModel(INavigationService navigationService, ILogger<MainViewModel> logger)
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public object? CurrentViewModel
     {
-        _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-
-        _currentSection = _navigationService.CurrentSection;
-        _currentViewModel = _navigationService.CurrentViewModel;
-
-        if (_navigationService is ObservableObject navObservable)
+        get => _currentViewModel;
+        private set
         {
-            navObservable.PropertyChanged += (_, args) =>
-            {
-                if (args.PropertyName == nameof(NavigationService.CurrentViewModel))
-                {
-                    CurrentViewModel = _navigationService.CurrentViewModel;
-                }
-                else if (args.PropertyName == nameof(NavigationService.CurrentSection))
-                {
-                    CurrentSection = _navigationService.CurrentSection;
-                }
-            };
+            _currentViewModel = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsHomeSelected));
+            OnPropertyChanged(nameof(IsLibrarySelected));
+            OnPropertyChanged(nameof(IsDownloadsSelected));
+            OnPropertyChanged(nameof(IsViewerSelected));
+            OnPropertyChanged(nameof(IsSettingsSelected));
         }
     }
 
-    [ObservableProperty]
-    private ObservableObject? _currentViewModel;
+    public bool IsHomeSelected => CurrentViewModel is HomeViewModel;
+    public bool IsLibrarySelected => CurrentViewModel is LibraryViewModel;
+    public bool IsDownloadsSelected => CurrentViewModel is DownloadsViewModel;
+    public bool IsViewerSelected => CurrentViewModel is ViewerViewModel;
+    public bool IsSettingsSelected => CurrentViewModel is SettingsViewModel;
 
-    [ObservableProperty]
-    private NavigationSection _currentSection;
+    public RelayCommand NavigateHomeCommand { get; }
+    public RelayCommand NavigateLibraryCommand { get; }
+    public RelayCommand NavigateDownloadsCommand { get; }
+    public RelayCommand NavigateViewerCommand { get; }
+    public RelayCommand NavigateSettingsCommand { get; }
 
-    [RelayCommand]
-    private Task NavigateAsync(NavigationSection section)
+    public MainViewModel(IServiceProvider services)
     {
-        _logger.LogDebug("Запрошен переход в раздел {Section}.", section);
-        return _navigationService.NavigateToAsync(section);
+        _services = services;
+
+        NavigateHomeCommand = new RelayCommand(
+            () => Navigate<HomeViewModel>());
+
+        NavigateLibraryCommand = new RelayCommand(
+            () => Navigate<LibraryViewModel>());
+
+        NavigateDownloadsCommand = new RelayCommand(
+            () => Navigate<DownloadsViewModel>());
+
+        NavigateViewerCommand = new RelayCommand(
+            () => Navigate<ViewerViewModel>());
+
+        NavigateSettingsCommand = new RelayCommand(
+            () => Navigate<SettingsViewModel>());
+
+        Navigate<HomeViewModel>();
     }
 
-    [RelayCommand]
-    private Task OpenHomeAsync() => _navigationService.NavigateToAsync(NavigationSection.Home);
+    private void Navigate<T>() where T : class
+    {
+        CurrentViewModel = _services.GetRequiredService<T>();
+    }
 
-    [RelayCommand]
-    private Task OpenDownloadsAsync() => _navigationService.NavigateToAsync(NavigationSection.Downloads);
-
-    [RelayCommand]
-    private Task OpenLibraryAsync() => _navigationService.NavigateToAsync(NavigationSection.Library);
-
-    [RelayCommand]
-    private Task OpenSettingsAsync() => _navigationService.NavigateToAsync(NavigationSection.Settings);
+    protected void OnPropertyChanged(
+        [CallerMemberName] string? propertyName = null)
+    {
+        PropertyChanged?.Invoke(
+            this,
+            new PropertyChangedEventArgs(propertyName));
+    }
 }
