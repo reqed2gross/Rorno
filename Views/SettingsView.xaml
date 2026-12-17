@@ -1,0 +1,166 @@
+<UserControl x:Class="Rorno.Views.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d"
+             Background="#121417"
+             Foreground="#F3F4F6">
+    <UserControl.Resources>
+        <Style x:Key="ActionButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#2563EB" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="Padding" Value="14,8" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}"
+                                CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Background" Value="#1D4ED8" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="SecondaryButtonStyle" TargetType="Button" BasedOn="{StaticResource ActionButtonStyle}">
+            <Setter Property="Background" Value="#242933" />
+            <Setter Property="Foreground" Value="#E5E7EB" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#2E3542" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="InputTextBoxStyle" TargetType="TextBox">
+            <Setter Property="Background" Value="#121417" />
+            <Setter Property="Foreground" Value="#F3F4F6" />
+            <Setter Property="CaretBrush" Value="#FFFFFF" />
+            <Setter Property="BorderBrush" Value="#2E3542" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+
+        <Style x:Key="FieldLabelStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="#D1D5DB" />
+            <Setter Property="Margin" Value="0,0,0,6" />
+        </Style>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="24" MaxWidth="760" HorizontalAlignment="Left">
+            <!-- Заголовок -->
+            <TextBlock Text="Настройки"
+                       FontSize="24"
+                       FontWeight="SemiBold"
+                       Foreground="#FFFFFF" />
+            <TextBlock Text="{Binding StatusMessage}"
+                       FontSize="12"
+                       Foreground="#9CA3AF"
+                       Margin="0,4,0,16"
+                       TextWrapping="Wrap" />
+
+            <!-- Сообщение об ошибке -->
+            <Border Background="#33EF4444"
+                    BorderBrush="#EF4444"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="12"
+                    Margin="0,0,0,16">
+                <TextBlock Text="{Binding ErrorMessage}"
+                           Foreground="#FCA5A5"
+                           TextWrapping="Wrap" />
+            </Border>
+
+            <!-- Загрузки и хранилище -->
+            <Border Background="#181B20"
+                    BorderBrush="#262B33"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="18"
+                    Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="Загрузки и хранилище"
+                               FontSize="16"
+                               FontWeight="SemiBold"
+                               Foreground="#FFFFFF"
+                               Margin="0,0,0,14" />
+
+                    <TextBlock Style="{StaticResource FieldLabelStyle}"
+                               Text="Папка загрузок" />
+                    <TextBox Style="{StaticResource InputTextBoxStyle}"
+                             Text="{Binding DownloadsFolder, UpdateSourceTrigger=PropertyChanged}"
+                             Margin="0,0,0,14" />
+
+                    <TextBlock Style="{StaticResource FieldLabelStyle}"
+                               Text="Максимум одновременных загрузок (1–16)" />
+                    <TextBox Style="{StaticResource InputTextBoxStyle}"
+                             Text="{Binding MaxConcurrentDownloads, UpdateSourceTrigger=PropertyChanged}"
+                             Width="120"
+                             HorizontalAlignment="Left" />
+                </StackPanel>
+            </Border>
+
+            <!-- Подключение и API -->
+            <Border Background="#181B20"
+                    BorderBrush="#262B33"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="18"
+                    Margin="0,0,0,20">
+                <StackPanel>
+                    <TextBlock Text="Подключение и API"
+                               FontSize="16"
+                               FontWeight="SemiBold"
+                               Foreground="#FFFFFF"
+                               Margin="0,0,0,14" />
+
+                    <CheckBox IsChecked="{Binding UseMockApi}"
+                              Content="Использовать тестовый мок-API (MockApiClient)"
+                              Foreground="#E5E7EB"
+                              FontSize="13"
+                              Margin="0,0,0,14" />
+
+                    <TextBlock Style="{StaticResource FieldLabelStyle}"
+                               Text="Базовый URL API" />
+                    <TextBox Style="{StaticResource InputTextBoxStyle}"
+                             Text="{Binding ApiBaseUrl, UpdateSourceTrigger=PropertyChanged}"
+                             Margin="0,0,0,14" />
+
+                    <TextBlock Style="{StaticResource FieldLabelStyle}"
+                               Text="API-ключ (шифруется с помощью DPAPI)" />
+                    <TextBox Style="{StaticResource InputTextBoxStyle}"
+                             Text="{Binding ApiKey, UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+            </Border>
+
+            <!-- Кнопки действий -->
+            <StackPanel Orientation="Horizontal">
+                <Button Style="{StaticResource ActionButtonStyle}"
+                        Content="Сохранить"
+                        Command="{Binding SaveCommand}"
+                        Margin="0,0,10,0" />
+                <Button Style="{StaticResource SecondaryButtonStyle}"
+                        Content="Сбросить по умолчанию"
+                        Command="{Binding ResetDefaultsCommand}" />
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
